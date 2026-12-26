@@ -61,6 +61,38 @@ class PinterestTest {
     }
 
     @Test
+    void relayRepinSelectsRequestedImageDespiteDifferentCanonicalPin() throws Exception {
+        String html = """
+                <meta property="og:url" content="https://id.pinterest.com/pin/899875569335822249/">
+                <script>window.__PWS_RELAY_REGISTER_COMPLETED_REQUEST__("%7Bkey%7D", {"data":[
+                {"entityId":"899875569335822249","imageLargeUrl":"https://i.pinimg.com/wrong.jpg"},
+                {"entityId":"123456789","images_736x":{"url":"https://i.pinimg.com/right.jpg"}}]});</script>
+                """;
+        var fixture = extractor(html);
+        var ex = new PinterestExtractor(uri -> {
+            if (!uri.equals(PIN)) assertEquals("/right.jpg", uri.getPath());
+            return fixture.transport().open(uri);
+        }, uri -> fail());
+        assertEquals(Format.ZIP, ex.fetch(PIN, dir, null).format());
+    }
+
+    @Test
+    void retriesIncompletePageThenUsesMatchingAppLink() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var fixture = extractor("""
+                <link href="ios-app://429047995/pinterest/pin/123456789" rel="alternate">
+                <meta property="og:image" content="https://i.pinimg.com/photo.jpg">
+                """);
+        var ex = new PinterestExtractor(uri -> {
+            if (uri.equals(PIN) && attempts.incrementAndGet() < 3)
+                return new ByteArrayInputStream("<meta property='og:image' content='https://i.pinimg.com/wrong.jpg'>".getBytes());
+            return fixture.transport().open(uri);
+        }, uri -> fail());
+        assertEquals(Format.ZIP, ex.fetch(PIN, dir, null).format());
+        assertEquals(3, attempts.get());
+    }
+
+    @Test
     void shortPinAndCarousel() throws Exception {
         var ex = extractor("""
                 <script>{"pin":{"id":"123456789","carousel_data":{"carousel_slots":[

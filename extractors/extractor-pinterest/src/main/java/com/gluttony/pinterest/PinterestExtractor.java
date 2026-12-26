@@ -21,6 +21,7 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
     private static final Pattern PIN = Pattern.compile("/pin/(?:[^/]+--)?([0-9]{5,25})(?:/sent)?/?");
     private static final Pattern SCRIPT = Pattern.compile("(?is)<script\\b[^>]*>(.*?)</script>");
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String PIN_MISSING = "stage=parse reason=pin-not-found";
     private static final int LIMIT = 8 * 1024 * 1024;
 
     public interface Redirect { URI next(URI url) throws IOException; }
@@ -83,19 +84,29 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
             var match = PIN.matcher(url.getRawPath());
             if (!match.matches()) throw new ExtractionException(LOOKUP_FAILED);
             String id = match.group(1);
-            try (var in = transport.open(URI.create("https://www.pinterest.com/pin/" + id + "/"))) {
-                byte[] bytes = in.readNBytes(LIMIT + 1);
-                if (bytes.length > LIMIT) throw new ExtractionException(TOO_LARGE);
-                files = parse(new String(bytes, StandardCharsets.UTF_8), id);
-            }
+            files = lookup(id);
         } catch (ExtractionException e) {
             throw e;
         } catch (IOException | IllegalArgumentException e) {
-            throw new ExtractionException(LOOKUP_FAILED, e);
+            throw new ExtractionException(LOOKUP_FAILED, e, "stage=pin-lookup");
         }
         boolean video = files.size() == 1 && !files.getFirst().photo() && format != Format.ZIP;
         if (format == Format.MP4 && !video) throw new ExtractionException(NO_MEDIA);
         return new Result(new MediaFiles(transport).download(files, dir, video), video ? Format.MP4 : Format.ZIP);
+    }
+
+    private List<Attachment> lookup(String id) throws IOException, InterruptedException {
+        URI page = URI.create("https://www.pinterest.com/pin/" + id + "/");
+        for (int attempt = 1; ; attempt++) {
+            try (var in = transport.open(page)) {
+                byte[] bytes = in.readNBytes(LIMIT + 1);
+                if (bytes.length > LIMIT) throw new ExtractionException(TOO_LARGE);
+                return parse(new String(bytes, StandardCharsets.UTF_8), id);
+            } catch (ExtractionException e) {
+                if (attempt >= 3 || !PIN_MISSING.equals(e.diagnostic())) throw e;
+            }
+            Thread.sleep(250L * attempt);
+        }
     }
 
     private static List<Attachment> parse(String html, String id) throws IOException {
@@ -104,7 +115,15 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
         JsonNode pin = JSON.createObjectNode();
         while (scripts.find()) {
             String body = scripts.group(1).strip();
-            if (!body.contains(id) || !(body.startsWith("{") || body.startsWith("["))) continue;
+            if (!body.contains(id)) continue;
+            // Relay passes a URL-encoded key and a JSON payload. Never evaluate JavaScript.
+            if (body.startsWith("window.__PWS_RELAY_REGISTER_COMPLETED_REQUEST__(")) {
+                int start = body.indexOf('{');
+                int end = body.lastIndexOf('}');
+                if (start < 0 || end <= start) continue;
+                body = body.substring(start, end + 1);
+            }
+            if (!(body.startsWith("{") || body.startsWith("["))) continue;
             try {
                 var found = find(JSON.readTree(body), id);
                 if (found != null) {
@@ -115,8 +134,11 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
                 // Inline scripts can contain non-JSON data.
             }
         }
-        if (pin.isEmpty() && !meta.getOrDefault("og:url", "").contains("/pin/" + id + "/"))
-            throw new ExtractionException(LOOKUP_FAILED);
+        // For repins og:url can identify the original while app links identify the shared pin.
+        if (pin.isEmpty() && !meta.getOrDefault("og:url", "").contains("/pin/" + id + "/")
+                && !Pattern.compile("(?i)<link\\b[^>]{0,2048}\\shref=[\"']ios-app://429047995/pinterest/pin/"
+                        + id + "/?[\"']").matcher(html).find())
+            throw new ExtractionException(LOOKUP_FAILED, null, PIN_MISSING);
         String caption = pin.path("description").asString(meta.getOrDefault("og:description", ""));
         var slots = pin.path("carousel_data").path("carousel_slots");
         if (!slots.isArray()) slots = pin.path("carouselData").path("carouselSlots");
@@ -131,7 +153,8 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
 
     private static JsonNode find(JsonNode node, String id) {
         if (id.equals(node.path("entityId").asString(node.path("id").asString("")))
-                && (node.has("imageLargeUrl") || node.has("images") || node.has("videos") || node.has("carousel_data")))
+                && (node.has("imageLargeUrl") || node.has("images") || node.has("videos") || node.has("carousel_data")
+                    || node.has("carouselData") || node.has("images_736x")))
             return node;
         if (node.isContainer()) for (var child : node) {
             JsonNode result = find(child, id);
@@ -161,7 +184,8 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
             }
         } else {
             src = pin.path("images").path("orig").path("url").asString(
-                    pin.path("imageLargeUrl").asString(meta.getOrDefault("og:image", "")));
+                    pin.path("imageLargeUrl").asString(pin.path("images_736x").path("url")
+                            .asString(meta.getOrDefault("og:image", ""))));
         }
         if (src.isBlank()) throw new ExtractionException(NO_MEDIA);
         URI uri = URI.create(src);
