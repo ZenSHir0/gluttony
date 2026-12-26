@@ -38,17 +38,10 @@ final class TelegramApi implements AutoCloseable {
         request("sendMessage", Map.of("chat_id", chat, "text", text));
     }
 
-    void postText(long chat, String text) throws IOException {
-        int start = 0;
-        while (start < text.length()) {
-            int end = Math.min(start + 4000, text.length());
-            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
-            String chunk = text.substring(start, end);
-            if (!chunk.isBlank()) {
-                request("sendMessage", Map.of("chat_id", chat, "text", chunk,
-                        "link_preview_options", Map.of("is_disabled", true)));
-            }
-            start = end;
+    void postCards(long chat, List<String> cards) throws IOException {
+        for (String card : cards) {
+            request("sendMessage", Map.of("chat_id", chat, "text", card, "parse_mode", "HTML",
+                    "link_preview_options", Map.of("is_disabled", true)));
         }
     }
 
@@ -62,7 +55,7 @@ final class TelegramApi implements AutoCloseable {
         return send(method, "application/json", ofByteArray(json.writeValueAsBytes(data)), 45);
     }
 
-    void upload(long chat, Path file, Format format) throws IOException {
+    void upload(long chat, Path file, Format format, String caption) throws IOException {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
@@ -70,6 +63,7 @@ final class TelegramApi implements AutoCloseable {
         };
         String boundary = "gluttony-" + UUID.randomUUID();
         String fields = part(boundary, "chat_id", Long.toString(chat));
+        if (caption != null) fields += captionFields(boundary, caption);
         if (format == Format.MP3) {
             var tags = AudioTags.read(file.toAbsolutePath().getParent());
             if (!tags.title().isBlank()) fields += part(boundary, "title", tags.title());
@@ -82,11 +76,15 @@ final class TelegramApi implements AutoCloseable {
                 concat(ofString(prefix), ofFile(file), ofString("\r\n--" + boundary + "--\r\n")), 180);
     }
 
-    void album(long chat, Path archive) throws IOException {
-        TelegramAlbum.deliver(archive, ffmpeg, items -> sendBatch(chat, items));
+    private static String captionFields(String boundary, String caption) {
+        return part(boundary, "caption", caption) + part(boundary, "parse_mode", "HTML");
     }
 
-    private void sendBatch(long chat, List<Path> items) throws IOException {
+    void album(long chat, Path archive, String caption) throws IOException {
+        TelegramAlbum.deliver(archive, ffmpeg, (items, first) -> sendBatch(chat, items, first ? caption : null));
+    }
+
+    private void sendBatch(long chat, List<Path> items, String caption) throws IOException {
         String boundary = "gluttony-" + UUID.randomUUID();
         var body = new ArrayList<HttpRequest.BodyPublisher>();
         body.add(ofString(part(boundary, "chat_id", Long.toString(chat))));
@@ -99,8 +97,15 @@ final class TelegramApi implements AutoCloseable {
             String type = video ? "video" : "photo";
             String mime = video ? "video/mp4" : ext.equals("png") ? "image/png" : "image/jpeg";
             String field = group ? "item" + media.size() : type;
-            if (group) media.add(Map.of("type", type, "media", "attach://" + field));
-            else method = video ? "sendVideo" : "sendPhoto";
+            if (group) {
+                String ref = "attach://" + field;
+                media.add(media.isEmpty() && caption != null
+                        ? Map.of("type", type, "media", ref, "caption", caption, "parse_mode", "HTML")
+                        : Map.of("type", type, "media", ref));
+            } else {
+                method = video ? "sendVideo" : "sendPhoto";
+                if (caption != null) body.add(ofString(captionFields(boundary, caption)));
+            }
             body.add(ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
                     + "\"; filename=\"" + field + "." + ext + "\"\r\nContent-Type: " + mime + "\r\n\r\n"));
             body.add(ofFile(file));

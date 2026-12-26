@@ -10,7 +10,7 @@ import java.util.zip.ZipFile;
 
 final class TelegramAlbum {
     interface Sender {
-        void send(List<Path> files) throws IOException;
+        void send(List<Path> files, boolean first) throws IOException;
     }
 
     static void deliver(Path archive, String ffmpeg, Sender sender) throws IOException {
@@ -43,7 +43,7 @@ final class TelegramAlbum {
                         }
                         files.add(file);
                     }
-                    sender.send(files);
+                    sender.send(files, left == zip.size());
                 } finally {
                     for (Path file : temporary) Files.deleteIfExists(file);
                 }

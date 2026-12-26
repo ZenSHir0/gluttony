@@ -26,7 +26,7 @@ public final class TelegramBot implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(TelegramBot.class.getName());
     private static final String HELP = """
             Пришли ссылку на публикацию отдельным сообщением.
-            Для X отправлю текст поста и вложения. GIF придёт как MP4.
+            Для X покажу автора, текст и ссылку на пост. GIF придёт как MP4.
             Фото и видео из одного поста пришлю альбомом.
             Для выбора формата YouTube поставь /mp3 или /mp4 перед ссылкой.
             /id — показать твой Telegram ID.""";
@@ -146,22 +146,26 @@ public final class TelegramBot implements AutoCloseable {
                         return;
                     }
                     case READY -> {
-                        String message = jobs.message(job);
-                        if (message != null && !message.isBlank()) api.postText(owner, message);
+                        var cards = TwitterCard.render(jobs.post(job));
                         jobs.withFile(job, path -> {
+                            boolean large = status.format() == Format.MP4 && Files.size(path) > 50_000_000L;
+                            String caption = !large && status.format() != Format.TXT && cards.size() == 1
+                                    && cards.getFirst().length() <= 1024 ? cards.getFirst() : null;
+                            if (caption == null) api.postCards(owner, cards);
                             if (status.format() == Format.TXT) {
-                                api.postText(owner, Files.readString(path));
+                                if (cards.isEmpty()) api.text(owner, Files.readString(path));
                             } else if (status.format() == Format.ZIP) {
-                                api.album(owner, path);
+                                api.album(owner, path, caption);
                             } else if (status.format() != Format.MP3 && status.format() != Format.MP4) {
                                 throw new IOException("Unexpected Telegram format");
                             } else if (Files.size(path) > 50_000_000L) {
                                 sendLink(job, Files.size(path));
                             } else {
                                 try {
-                                    api.upload(owner, path, status.format());
+                                    api.upload(owner, path, status.format(), caption);
                                 } catch (IOException e) {
                                     if (!downloads.enabled() || threads.isShutdown()) throw e;
+                                    if (caption != null) api.postCards(owner, cards);
                                     sendLink(job, Files.size(path));
                                 }
                             }

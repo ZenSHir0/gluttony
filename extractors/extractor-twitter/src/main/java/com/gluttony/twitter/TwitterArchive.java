@@ -2,6 +2,7 @@ package com.gluttony.twitter;
 
 import com.gluttony.core.ExtractionException;
 import com.gluttony.core.Extractor.Result;
+import com.gluttony.core.Extractor.Post;
 import com.gluttony.core.Format;
 import com.gluttony.license.MediaLicense;
 import java.nio.file.Files;
@@ -93,14 +94,14 @@ public record TwitterArchive(Transport transport) {
         JsonNode tweet = lookup(id);
         String text = tweet.path("text").asString("").strip();
         String author = tweet.path("author").path("screen_name").asString("");
-        if (!author.isBlank() && !text.isBlank()) text = "@" + author + "\n" + text;
+        String name = tweet.path("author").path("name").asString("").strip();
         try {
             List<Attachment> items = attachments(tweet, true);
             if (videoOnly) items = items.stream().filter(a -> !a.photo()).limit(1).toList();
             if (!items.isEmpty()) {
                 boolean singleVideo = items.size() == 1 && !items.getFirst().photo();
                 Path file = new MediaFiles(transport).download(items, dir, singleVideo);
-                return new Result(file, singleVideo ? Format.MP4 : Format.ZIP, videoOnly ? null : text);
+                return new Result(file, singleVideo ? Format.MP4 : Format.ZIP, new Post(id, name, author, videoOnly ? "" : text));
             }
         } catch (ExtractionException e) {
             if (videoOnly || text.isBlank()) throw e;
@@ -108,6 +109,8 @@ public record TwitterArchive(Transport transport) {
                     : "\n\nВложения не удалось загрузить.";
         }
         if (videoOnly || text.isBlank()) throw new ExtractionException(NO_MEDIA);
-        return new Result(Files.writeString(dir.resolve("post.txt"), text), Format.TXT);
+        String plain = author.isBlank() ? text : "@" + author + "\n" + text;
+        return new Result(Files.writeString(dir.resolve("post.txt"), plain), Format.TXT,
+                new Post(id, name, author, text));
     }
 }

@@ -14,7 +14,9 @@ public interface Extractor {
 
     default boolean accepts(URI url, Format format) { return accepts(format); }
 
-    record Result(Path file, Format format, String message) {
+    record Post(String id, String name, String handle, String text) {}
+
+    record Result(Path file, Format format, Post post) {
         public Result(Path file, Format format) { this(file, format, null); }
     }
 

@@ -77,12 +77,22 @@ class TelegramBotTest {
         };
         TwitterArchive archive = new TwitterArchive(uri -> new java.io.ByteArrayInputStream(switch (uri.getPath()) {
             case "/status/1" -> """
-                    {"tweet":{"id":"1","text":"Привет из X"}}
+                    {"tweet":{"id":"1","author":{"name":"A & B","screen_name":"test"},"text":"Привет из X <b>"}}
                     """.getBytes();
             case "/status/2" -> """
                     {"tweet":{"id":"2","text":"Моя GIF","media":{"all":[
                      {"type":"video","url":"https://video.twimg.com/tweet_video/demo.mp4"}]}}}
                     """.getBytes();
+            case "/status/4" -> """
+                    {"tweet":{"id":"4","author":{"screen_name":"test"},"text":"%s","media":{"all":[
+                    {"type":"photo","url":"https://pbs.twimg.com/photo.jpg"}]}}}
+                    """.formatted("я".repeat(1100)).getBytes();
+            case "/status/3" -> """
+                    {"tweet":{"id":"3","author":{"name":"Alice","screen_name":"alice"},"media":{"all":[
+                    {"type":"photo","url":"https://pbs.twimg.com/photo.jpg"},
+                    {"type":"photo","url":"https://pbs.twimg.com/photo.jpg"}]}}}
+                    """.getBytes();
+            case "/photo.jpg" -> new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0};
             case "/tweet_video/demo.mp4" -> "0000ftypisom".getBytes();
             default -> throw new IOException("Unexpected path");
         }));
@@ -129,14 +139,39 @@ class TelegramBotTest {
         try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
             bot.handle(message(42, "private", "https://x.com/test/status/1"));
             String post = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
-            assertTrue(post.contains("Привет из X"));
+            assertTrue(post.contains("Привет из X &lt;b&gt;") && post.contains("<b>𝕏  ·  A &amp; B</b>"));
+            assertTrue(post.contains("https://x.com/test/status/1") && post.contains("@test"));
             assertFalse(post.contains("sendDocument"));
             bot.handle(message(42, "private", "https://twitter.com/test/status/2"));
-            String gif = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS)
-                    + requests.poll(5, TimeUnit.SECONDS);
+            String gif = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
             assertTrue(gif.contains("sendVideo") && gif.contains("ftypisom") && gif.contains("Моя GIF"));
             assertFalse(gif.contains("sendDocument"));
+            assertTrue(gif.contains("name=\"caption\"") && gif.contains("https://x.com/i/status/2"));
+            bot.handle(message(42, "private", "https://x.com/alice/status/3"));
+            String album = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
+            assertTrue(album.contains("sendMediaGroup") && album.contains("Alice") && album.contains("@alice"));
+            assertEquals(1, album.split("https://x.com/alice/status/3").length - 1);
         }
+    }
+
+    @Test
+    void longPhotoPostSendsFullTextSeparately() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            bot.handle(message(42, "private", "https://x.com/test/status/4"));
+            String sent = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS)
+                    + requests.poll(5, TimeUnit.SECONDS);
+            assertTrue(sent.contains("я".repeat(1100)) && sent.contains("https://x.com/test/status/4"));
+            assertTrue(sent.contains("sendPhoto"));
+            assertFalse(sent.contains("name=\"caption\""));
+        }
+    }
+
+    @Test
+    void longPostsKeepEmojiAndAuthorAcrossMessages() {
+        var cards = TwitterCard.render(new Extractor.Post("4", "Alice", "alice", "x".repeat(3799) + "🌙<end>"));
+        assertEquals(2, cards.size());
+        assertTrue(cards.getLast().contains("🌙&lt;end&gt;"));
+        assertTrue(cards.stream().allMatch(card -> card.contains("@alice") && card.contains("https://x.com/alice/status/4")));
     }
 
     @Test
@@ -190,7 +225,7 @@ class TelegramBotTest {
             zip.putNextEntry(new java.util.zip.ZipEntry("01-photo.webp"));
             Files.copy(source, zip);
         }
-        var error = assertThrows(IOException.class, () -> TelegramAlbum.deliver(archive, ffmpeg, files -> {
+        var error = assertThrows(IOException.class, () -> TelegramAlbum.deliver(archive, ffmpeg, (files, first) -> {
             assertNotNull(javax.imageio.ImageIO.read(files.getFirst().toFile()));
             assertTrue(files.getFirst().toString().endsWith(".jpg"));
             throw new IOException("send failed");
@@ -230,12 +265,12 @@ class TelegramBotTest {
             var file = Files.writeString(storage.create(java.util.UUID.randomUUID()).resolve("test"), "media");
             Files.writeString(file.resolveSibling("artist.txt"), "Исполнитель");
             Files.writeString(file.resolveSibling("title.txt"), "Название");
-            api.upload(42, file, Format.MP3);
+            api.upload(42, file, Format.MP3, null);
             String sent = requests.remove();
             assertTrue(sent.contains("sendAudio") && sent.contains("audio/mpeg"));
             assertTrue(sent.contains("name=\"performer\"\r\n\r\nИсполнитель\r\n"));
             assertTrue(sent.contains("name=\"title\"\r\n\r\nНазвание\r\n"));
-            api.upload(42, file, Format.MP4);
+            api.upload(42, file, Format.MP4, null);
             assertTrue(requests.remove().contains("sendVideo"));
         }
     }
