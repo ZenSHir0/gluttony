@@ -29,6 +29,10 @@ class TelegramBotTest {
     private final BlockingQueue<String> requests = new LinkedBlockingQueue<>();
     private HttpServer server;
     private static byte[] clip;
+    private static byte[] tone;
+    private volatile boolean audioTest;
+    private volatile boolean failAudio;
+    private int audioId = 100;
 
     @BeforeAll
     static void makeVideo(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
@@ -37,6 +41,10 @@ class TelegramBotTest {
                 "-f", "lavfi", "-i", "color=s=128x256:r=60:d=0.3", "-c:v", "mpeg4", file.toString())
                 .inheritIO().start().waitFor());
         clip = Files.readAllBytes(file);
+        Path wav = dir.resolve("tone.wav");
+        assertEquals(0, new ProcessBuilder(System.getProperty("gluttony.ffmpeg"), "-nostdin", "-v", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=0.1", wav.toString()).inheritIO().start().waitFor());
+        tone = Files.readAllBytes(wav);
     }
 
     private final java.util.concurrent.atomic.AtomicInteger extracted = new java.util.concurrent.atomic.AtomicInteger();
@@ -54,7 +62,12 @@ class TelegramBotTest {
                 byte[] response = (path.endsWith("/sendPhoto")
                         ? "{\"ok\":true,\"result\":{\"photo\":[{\"file_id\":\"reusable-id\"}]}}"
                         : "{\"ok\":true,\"result\":[]}").getBytes();
-                exchange.sendResponseHeaders(200, response.length);
+                if (audioTest && path.endsWith("/sendMessage"))
+                    response = "{\"ok\":true,\"result\":{\"message_id\":88}}".getBytes();
+                if (path.endsWith("/sendAudio"))
+                    response = ("{\"ok\":true,\"result\":{\"message_id\":" + (++audioId)
+                            + ",\"audio\":{\"file_id\":\"cached-audio\"}}}").getBytes();
+                exchange.sendResponseHeaders(failAudio && path.endsWith("/sendAudio") ? 400 : 200, response.length);
                 exchange.getResponseBody().write(response);
             }
         });
@@ -121,7 +134,16 @@ class TelegramBotTest {
             }
             return new java.io.ByteArrayInputStream(new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0});
         }, Format.ZIP);
-        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter, instagram)), new Mp3Encoder("unused"),
+        var audio = new Extractor() {
+            public boolean supports(URI url) { return "audio.test".equals(url.getHost()); }
+            public Format defaultFormat() { return Format.MP3; }
+            public Path extract(URI url, Path dir, Format format) throws IOException {
+                Files.writeString(dir.resolve("title.txt"), "Old");
+                Files.writeString(dir.resolve("artist.txt"), "Artist");
+                return Files.write(dir.resolve("sample.wav"), tone);
+            }
+        };
+        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter, instagram, audio)), new Mp3Encoder(System.getProperty("gluttony.ffmpeg")),
                 storage, 1, Duration.ofMinutes(5));
     }
 
@@ -167,9 +189,15 @@ class TelegramBotTest {
                     : "https://instagram.com/nasa/p/BXIpIiDBxIc?img_index=1&igsh=" + i));
             var chats = new java.util.HashSet<Long>();
             int uploads = 0;
-            for (int i = 0; i < 500; i++) {
+            var notices = new java.util.HashSet<Long>();
+            for (int i = 0; i < 1000; i++) {
                 String request = requests.poll(10, TimeUnit.SECONDS);
                 assertNotNull(request, "missing response " + i);
+                if (request.startsWith("/botTEST/sendMessage ")) {
+                    assertTrue(request.contains(com.gluttony.core.Messages.text("accepted")));
+                    notices.add(json.readTree(request.substring(request.indexOf('{'))).path("chat_id").asLong());
+                    continue;
+                }
                 assertTrue(request.startsWith("/botTEST/sendPhoto "));
                 if (request.contains("image/jpeg")) {
                     uploads++;
@@ -185,6 +213,7 @@ class TelegramBotTest {
             assertEquals(1, uploads);
             assertEquals(1, extracted.get());
             assertEquals(500, chats.size());
+            assertEquals(chats, notices);
             for (long id = 1000; id < 1500; id++) assertTrue(chats.contains(id));
         }
     }
@@ -253,6 +282,7 @@ class TelegramBotTest {
             try (var bot = new TelegramBot(busy, 42, api(), new PublicDownloads(busy, ""))) {
                 burst(bot, i -> message(42, "private", "https://fixture.test/post"));
                 assertTrue(started.await(2, TimeUnit.SECONDS));
+                for (int i = 0; i < 100 && requests.size() < 7; i++) Thread.sleep(25);
                 assertEquals(4, requests.stream().filter(r -> r.contains(com.gluttony.core.Messages.text("accepted"))).count());
                 assertEquals(1, requests.stream().filter(r -> r.contains("Слишком много")).count());
                 assertEquals(7, requests.size());
@@ -287,6 +317,55 @@ class TelegramBotTest {
         assertEquals(MessageBudget.Decision.WARN, budget.take());
     }
 
+    private String next(String method) throws Exception {
+        String request = requests.poll(8, TimeUnit.SECONDS);
+        assertNotNull(request, method);
+        assertTrue(request.startsWith("/botTEST/" + method + " "), method);
+        return request;
+    }
+
+    private JsonNode renameClick(long chat, int id) {
+        return json.readTree("""
+                {"id":"callback","data":"rename","from":{"id":%d},
+                 "message":{"message_id":%d,"chat":{"type":"private","id":%d}}}
+                """.formatted(chat, id, chat));
+    }
+
+    @Test
+    void renamesOnlyTheChosenTrackAndDeletesAfterSuccess() throws Exception {
+        audioTest = true;
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            bot.handle(message(42, "private", "https://audio.test/one"));
+            assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("accepted")));
+            assertTrue(next("sendAudio").contains("rename"));
+            assertTrue(next("deleteMessage").contains("\"message_id\":88"));
+            bot.handle(message(43, "private", "https://audio.test/one"));
+            next("sendMessage");
+            var cached = next("sendAudio");
+            assertTrue(cached.contains("cached-audio") && cached.contains("rename"));
+            next("deleteMessage");
+            bot.callback(renameClick(43, 101));
+            assertTrue(next("answerCallbackQuery").contains(com.gluttony.core.Messages.text("rename.expired")));
+            bot.callback(renameClick(43, 102));
+            next("answerCallbackQuery");
+            next("sendMessage");
+            bot.handle(message(43, "private", "Новое имя.mp3"));
+            var renamed = next("sendAudio");
+            assertTrue(renamed.contains("filename=\"Новое имя.mp3\"") && renamed.contains("Artist")
+                    && renamed.contains("name=\"title\"\r\n\r\nНовое имя\r\n"));
+            String deletion = next("deleteMessage");
+            assertTrue(deletion.contains("\"message_id\":102") && deletion.contains("\"chat_id\":43"));
+            bot.callback(renameClick(42, 101));
+            next("answerCallbackQuery");
+            next("sendMessage");
+            failAudio = true;
+            bot.handle(message(42, "private", "Failed"));
+            next("sendAudio");
+            assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("rename.failed")));
+            assertTrue(requests.isEmpty());
+        }
+    }
+
     @Test
     void menuEditsOneMessageAndChecksSender() throws Exception {
         try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
@@ -294,7 +373,8 @@ class TelegramBotTest {
             ((tools.jackson.databind.node.ObjectNode) start.path("from")).put("first_name", "Аня <3");
             bot.handle(start);
             var welcome = requests.remove();
-            assertTrue(welcome.contains("Привет, Аня &lt;3!") && welcome.contains("inline_keyboard"));
+            var title = com.gluttony.core.Messages.text("menu.home.title");
+            assertTrue(welcome.contains(title.replace("{name}", ", Аня &lt;3")) && welcome.contains("inline_keyboard"));
             for (String page : List.of("video","photo","audio","sites","help")) assertTrue(welcome.contains("menu:" + page));
             var query = json.readTree("""
                     {"id":"button","data":"menu:audio","from":{"id":42,"first_name":"Аня"},
@@ -308,7 +388,7 @@ class TelegramBotTest {
             ((tools.jackson.databind.node.ObjectNode) query).put("data","menu:home");
             bot.callback(query);
             requests.remove();
-            assertTrue(requests.remove().contains("Привет, Аня!"));
+            assertTrue(requests.remove().contains(title.replace("{name}", ", Аня")));
             ((tools.jackson.databind.node.ObjectNode) query.path("from")).put("id",99);
             bot.callback(query);
             assertTrue(requests.isEmpty());
@@ -469,8 +549,10 @@ class TelegramBotTest {
             var file = Files.writeString(storage.create(java.util.UUID.randomUUID()).resolve("test"), "media");
             Files.writeString(file.resolveSibling("artist.txt"), "Исполнитель");
             Files.writeString(file.resolveSibling("title.txt"), "Название");
+            Files.writeString(file.resolveSibling("cover.jpg"), "artwork");
             api.upload(42, file, Format.MP3, null);
             String sent = requests.remove();
+            assertTrue(sent.contains("name=\"thumbnail\""));
             assertTrue(sent.contains("sendAudio") && sent.contains("audio/mpeg"));
             assertTrue(sent.contains("name=\"performer\"\r\n\r\nИсполнитель\r\n"));
             assertTrue(sent.contains("name=\"title\"\r\n\r\nНазвание\r\n"));

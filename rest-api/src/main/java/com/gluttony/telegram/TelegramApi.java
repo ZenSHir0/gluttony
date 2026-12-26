@@ -43,8 +43,17 @@ final class TelegramApi implements AutoCloseable {
                 : Map.of("callback_query_id", callback, "text", notice));
     }
 
-    void text(long chat, String text) throws IOException {
-        request("sendMessage", Map.of("chat_id", chat, "text", text));
+    long text(long chat, String text) throws IOException {
+        return request("sendMessage", Map.of("chat_id", chat, "text", text)).path("message_id").asLong(0);
+    }
+
+    void delete(long chat, long message) throws IOException {
+        if (message > 0) request("deleteMessage", Map.of("chat_id", chat, "message_id", message));
+    }
+
+    private static Map<String,?> renameButton() {
+        var button = Map.of("text", com.gluttony.core.Messages.text("rename.button"), "callback_data", "rename");
+        return Map.of("inline_keyboard", List.of(List.of(button)));
     }
 
     void postCards(long chat, List<String> cards) throws IOException {
@@ -64,7 +73,7 @@ final class TelegramApi implements AutoCloseable {
         return send(method, "application/json", ofByteArray(json.writeValueAsBytes(data)), 45);
     }
 
-    record Batch(List<Map<String,Object>> files, String caption) {}
+    record Batch(List<Map<String,Object>> files, String caption, long messageId) {}
 
     private static Batch reusable(JsonNode result, String caption) {
         var files = new ArrayList<Map<String,Object>>();
@@ -73,7 +82,7 @@ final class TelegramApi implements AutoCloseable {
             var file = message.path(type);
             if (file.isArray()) file = file.path(file.size() - 1);
             String id = file.path("file_id").asString("");
-            if (id.isBlank()) return new Batch(List.of(), null);
+            if (id.isBlank()) return new Batch(List.of(), null, 0);
             var item = new java.util.HashMap<String,Object>();
             item.put("type", type);
             item.put("media", id);
@@ -84,10 +93,11 @@ final class TelegramApi implements AutoCloseable {
             }
             files.add(item);
         }
-        return new Batch(files, caption);
+        return new Batch(files, caption, result.path("message_id").asLong(0));
     }
 
-    void resend(long chat, List<Batch> batches) throws IOException {
+    long resend(long chat, List<Batch> batches) throws IOException {
+        long audioMessage = 0;
         for (var batch : batches) {
             if (batch.files().size() > 1) {
                 request("sendMediaGroup", Map.of("chat_id", chat, "media", batch.files()));
@@ -96,24 +106,33 @@ final class TelegramApi implements AutoCloseable {
                 String type = (String) fields.remove("type");
                 fields.put(type, fields.remove("media"));
                 fields.put("chat_id", chat);
-                request("send" + Character.toUpperCase(type.charAt(0)) + type.substring(1), fields);
+                if (type.equals("audio")) fields.put("reply_markup", renameButton());
+                var sent = request("send" + Character.toUpperCase(type.charAt(0)) + type.substring(1), fields);
+                if (type.equals("audio")) audioMessage = sent.path("message_id").asLong(0);
             }
         }
+        return audioMessage;
+    }
+
+    long renamed(long chat, Path file, String name) throws IOException {
+        var sent = sendFile(chat, file, Format.MP3, null, name);
+        if (sent.isEmpty() || sent.getFirst().messageId() <= 0) throw new IOException("Missing Telegram audio confirmation");
+        return sent.getFirst().messageId();
     }
 
     List<Batch> upload(long chat, Path file, Format format, String caption) throws IOException {
         if (format != Format.MP4) {
-            return sendFile(chat, file, format, caption);
+            return sendFile(chat, file, format, caption, null);
         }
         Path prepared = TelegramVideo.prepare(ffmpeg, file);
         try {
-            return sendFile(chat, prepared, format, caption);
+            return sendFile(chat, prepared, format, caption, null);
         } finally {
             java.nio.file.Files.deleteIfExists(prepared);
         }
     }
 
-    private List<Batch> sendFile(long chat, Path file, Format format, String caption) throws IOException {
+    private List<Batch> sendFile(long chat, Path file, Format format, String caption, String name) throws IOException {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
@@ -125,14 +144,28 @@ final class TelegramApi implements AutoCloseable {
         if (caption != null) fields += captionFields(boundary, caption);
         if (format == Format.MP3) {
             var tags = AudioTags.read(file.toAbsolutePath().getParent());
-            if (!tags.title().isBlank()) fields += part(boundary, "title", tags.title());
+            fields += part(boundary, "reply_markup", json.writeValueAsString(renameButton()));
+            String title = name == null ? tags.title() : name;
+            if (!title.isBlank()) fields += part(boundary, "title", title);
             if (!tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
         }
-        String prefix = fields + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
-                + "\"; filename=\"gluttony." + format.extension() + "\"\r\nContent-Type: " + format.mime + "\r\n\r\n";
+        var body = new ArrayList<HttpRequest.BodyPublisher>();
+        body.add(ofString(fields));
+        Path cover = file.resolveSibling("cover.jpg");
+        if (format == Format.MP3 && java.nio.file.Files.isRegularFile(cover) && java.nio.file.Files.size(cover) < 200000) {
+            body.add(ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"thumbnail\"; filename=\"cover.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"));
+            body.add(ofFile(cover));
+            body.add(ofString("\r\n"));
+        }
+        String filename = (name == null ? "gluttony" : name) + "." + format.extension();
+        String prefix = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
+                + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + format.mime + "\r\n\r\n";
         String method = "send" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
+        body.add(ofString(prefix));
+        body.add(ofFile(file));
+        body.add(ofString("\r\n--" + boundary + "--\r\n"));
         JsonNode result = send(method, "multipart/form-data; boundary=" + boundary,
-                concat(ofString(prefix), ofFile(file), ofString("\r\n--" + boundary + "--\r\n")), 180);
+                concat(body.toArray(HttpRequest.BodyPublisher[]::new)), 180);
         Batch batch = reusable(result, caption);
         return batch.files().isEmpty() ? List.of() : List.of(batch);
     }

@@ -68,8 +68,9 @@ class MediaPipelineTest {
     void realToolsMergeAndEncodeLocalFixtures() throws Exception {
         run("-f", "lavfi", "-i", "color=s=64x64:d=1", "-c:v", "mpeg4", "picture.mp4");
         run("-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", "tone.m4a");
+        run("-f", "lavfi", "-i", "color=c=red:s=640x640", "-frames:v", "1", "art.jpg");
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        for (String file : List.of("picture.mp4", "tone.m4a")) {
+        for (String file : List.of("picture.mp4", "tone.m4a", "art.jpg")) {
             byte[] data = Files.readAllBytes(temp.resolve(file));
             server.createContext("/" + file, exchange -> {
                 try (exchange) {
@@ -87,6 +88,9 @@ class MediaPipelineTest {
             Path dir = Files.createDirectory(temp.resolve("a"));
             Path source = audio.extract(URI.create("https://soundcloud.com/test/tone"), dir, Format.MP3);
             Path mp3 = new Mp3Encoder(ffmpeg).encode(source, dir);
+            assertTrue(Files.size(dir.resolve("cover.jpg")) < 200000);
+            run("-i", mp3.toString(), "-map", "0:v:0", "-frames:v", "1", "embedded.png");
+            assertEquals(320, javax.imageio.ImageIO.read(temp.resolve("embedded.png").toFile()).getWidth());
             for (Path media : List.of(mp4, mp3)) {
                 run("-i", media.toString(), "-map", "0:a:0", "-ar", "8000", "-f", "s16le", "-y", "samples.raw");
                 byte[] samples = Files.readAllBytes(temp.resolve("samples.raw"));
@@ -105,10 +109,10 @@ class MediaPipelineTest {
         return (dir, args, failure) -> {
             Files.writeString(dir.resolve("fixture.json"), """
                 {"id":"%s","extractor":"%s","extractor_key":"%s","license":"cc0",
-                 "title":"Local title","artist":"Local artist","formats":[
+                 "thumbnails":[{"url":"http://127.0.0.1:%d/art.jpg"}],"title":"Local title","artist":"Local artist","formats":[
                  {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"a","acodec":"aac","vcodec":"none"},
                  {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"v","acodec":"none","vcodec":"mpeg4"}]}
-                """.formatted(id, key, key, port, port));
+                """.formatted(id, key, key, port, port, port));
             var options = new ArrayList<>(args.subList(0, args.indexOf("--")));
             options.addAll(List.of("--load-info-json", "fixture.json"));
             real.run(dir, options, failure);

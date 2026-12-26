@@ -29,6 +29,7 @@ public final class TelegramBot implements AutoCloseable {
     private final boolean open;
     private final Semaphore uploads = new Semaphore(2, true);
     private final MessageBudget budget;
+    private final AudioRenames renames;
     private final Jobs jobs;
     private final long owner;
     private final TelegramApi api;
@@ -58,6 +59,7 @@ public final class TelegramBot implements AutoCloseable {
 
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open) {
         this.open = open;
+        this.renames = new AudioRenames(jobs, api);
         this.jobs = jobs;
         this.owner = owner;
         this.budget = new MessageBudget(owner > 0 ? 6 : 3, System::nanoTime);
@@ -114,6 +116,10 @@ public final class TelegramBot implements AutoCloseable {
             return;
         }
         String data = query.path("data").asString("");
+        if (data.equals("rename")) {
+            renames.begin(id, number, callbackId);
+            return;
+        }
         if (!data.startsWith("menu:") || !BotMenu.known(data.substring(5))) {
             api.answer(callbackId, text("menu.unknown"));
             return;
@@ -135,6 +141,7 @@ public final class TelegramBot implements AutoCloseable {
                 api.text(id, text("limit"));
             return;
         }
+        if (renames.consume(id, text, uploads, threads)) return;
         if (text.equals("/id")) {
             api.text(id, text("user.id").replace("{id}", Long.toString(id)));
             return;
@@ -164,7 +171,6 @@ public final class TelegramBot implements AutoCloseable {
             } finally {
                 if (!scheduled && open) shared.leave(work, id);
             }
-            if (!open) api.text(id, text("accepted"));
         } catch (IllegalArgumentException e) {
             api.text(id, text("invalid"));
         } catch (RejectedExecutionException e) {
@@ -176,7 +182,13 @@ public final class TelegramBot implements AutoCloseable {
 
     private void deliver(SharedRequests.Work work, long chat) {
         UUID job = work.job;
+        long notice = 0;
         try {
+            try {
+                notice = api.text(chat, text("accepted"));
+            } catch (IOException | RuntimeException ignored) {
+                // A failed progress notice should not cancel delivery.
+            }
             while (!threads.isShutdown()) {
                 var status = jobs.status(job);
                 switch (status.state()) {
@@ -197,7 +209,7 @@ public final class TelegramBot implements AutoCloseable {
                             if (!work.cached.isEmpty()) {
                                 if (cards.size() > 1 || !cards.isEmpty() && cards.getFirst().length() > 1024)
                                     api.postCards(chat, cards);
-                                api.resend(chat, work.cached);
+                                renames.remember(chat, api.resend(chat, work.cached), job);
                                 return;
                             }
                             uploads.acquire();
@@ -217,6 +229,8 @@ public final class TelegramBot implements AutoCloseable {
                                     } else {
                                         try {
                                             work.cached = api.upload(chat, path, status.format(), caption);
+                                            if (status.format() == Format.MP3 && !work.cached.isEmpty())
+                                                renames.remember(chat, work.cached.getFirst().messageId(), job);
                                         } catch (IOException e) {
                                             if (!downloads.enabled() || threads.isShutdown()) throw e;
                                             if (caption != null) api.postCards(chat, cards);
@@ -247,6 +261,11 @@ public final class TelegramBot implements AutoCloseable {
                 }
             }
         } finally {
+            try {
+                api.delete(chat, notice);
+            } catch (IOException | RuntimeException ignored) {
+                LOG.log(System.Logger.Level.DEBUG, "Could not remove progress notice");
+            }
             if (open) shared.leave(work, chat);
             else slots.release();
         }

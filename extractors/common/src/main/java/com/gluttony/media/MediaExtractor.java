@@ -25,6 +25,8 @@ public abstract class MediaExtractor implements Extractor {
         this.trackPattern = Pattern.compile("(?i)" + Pattern.quote(key) + ":(" + idPattern + "):([^\\r\\n]*)");
     }
 
+    protected List<String> artworkOptions() { return List.of(); }
+
     protected String downloadUrl(URI url, String id) {
         return url.toASCIIString();
     }
@@ -52,11 +54,13 @@ public abstract class MediaExtractor implements Extractor {
         String selector = video
                 ? "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
                 : "bestaudio/best";
-        runner.run(workDir, List.of("--ffmpeg-location", ffmpeg, "--format", selector,
+        var options = new java.util.ArrayList<>(List.of("--ffmpeg-location", ffmpeg, "--format", selector,
                 "--merge-output-format", "mp4",
                 "--match-filter", filter, "--max-filesize", video ? "500M" : "200M",
-                "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString(),
-                "--", downloadUrl(url, id)), DOWNLOAD_FAILED);
+                "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString()));
+        options.addAll(artworkOptions());
+        options.addAll(List.of("--", downloadUrl(url, id)));
+        runner.run(workDir, options, DOWNLOAD_FAILED);
         if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
         if (video) verifyStreams(source);
         return source;

@@ -15,6 +15,11 @@ public final class SoundCloudExtractor extends MediaExtractor {
     public Format defaultFormat() { return Format.MP3; }
 
     @Override
+    protected java.util.List<String> artworkOptions() {
+        return java.util.List.of("--write-thumbnail", "-o", "thumbnail:artwork.%(ext)s");
+    }
+
+    @Override
     protected String downloadUrl(URI url, String id) {
         return "https://api.soundcloud.com/tracks/" + id;
     }
