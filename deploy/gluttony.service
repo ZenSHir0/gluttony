@@ -1,0 +1,33 @@
+[Unit]
+Description=Gluttony media service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/gluttony
+CacheDirectory=gluttony
+CacheDirectoryMode=0700
+Environment=TMPDIR=/var/cache/gluttony
+Environment=GLUTTONY_PUBLICORIGIN=https://ruccola.site
+ExecStart=/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx256m -Djava.io.tmpdir=/var/cache/gluttony -jar /opt/gluttony/gluttony.jar
+MemoryHigh=640M
+MemoryMax=800M
+CPUQuota=100%
+Environment=SERVER_ADDRESS=127.0.0.1
+Environment=SERVER_PORT=8080
+Environment=GLUTTONY_WORKERS=1
+Environment=GLUTTONY_TTL=1h
+EnvironmentFile=-/etc/gluttony/gluttony.env
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

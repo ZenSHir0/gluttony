@@ -1,0 +1,186 @@
+package com.gluttony.telegram;
+
+import com.gluttony.core.Format;
+import com.gluttony.jobs.Jobs;
+import com.gluttony.PublicDownloads;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.NoSuchElementException;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+@Component
+@ConditionalOnProperty(name = "gluttony.telegram.enabled", havingValue = "true")
+public final class TelegramBot implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(TelegramBot.class.getName());
+    private static final String HELP = """
+            Пришли ссылку на публикацию отдельным сообщением.
+            Для выбора формата напиши /mp3, /mp4, /zip или /json и ссылку через пробел.
+            Например, /zip и ссылка на фотопост TikTok.
+            /id — показать твой Telegram ID.""";
+    private final Jobs jobs;
+    private final long owner;
+    private final TelegramApi api;
+    private final PublicDownloads downloads;
+    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore slots = new Semaphore(4);
+
+    @Autowired
+    public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
+                       @Value("${gluttony.telegram.tokenfile:}") String tokenFile,
+                       PublicDownloads downloads) throws IOException {
+        this(jobs, owner, connect(tokenFile), downloads);
+    }
+
+    private static TelegramApi connect(String file) throws IOException {
+        Path path = file.isBlank() ? Path.of(System.getenv().getOrDefault("CREDENTIALS_DIRECTORY", "/etc/gluttony"),
+                "telegram.token") : Path.of(file);
+        String token = Files.readString(path).strip();
+        if (!token.matches("[0-9]+:[A-Za-z0-9_-]+")) throw new IOException("Invalid Telegram token file");
+        return new TelegramApi(URI.create("https://api.telegram.org/bot" + token + "/"));
+    }
+
+    TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads) {
+        this.jobs = jobs;
+        this.owner = owner;
+        this.api = api;
+        this.downloads = downloads;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void start() {
+        if (owner <= 0) LOG.log(System.Logger.Level.WARNING, "Telegram setup mode: only /id is enabled");
+        threads.submit(this::poll);
+    }
+
+    private void poll() {
+        long offset = 0;
+        while (!Thread.currentThread().isInterrupted() && !threads.isShutdown()) {
+            try {
+                for (JsonNode update : api.updates(offset)) {
+                    offset = update.path("update_id").asLong() + 1;
+                    handle(update.path("message"));
+                }
+            } catch (IOException | RuntimeException e) {
+                if (threads.isShutdown()) return;
+                // HTTP exceptions can include the token in the request URI.
+                LOG.log(System.Logger.Level.WARNING, "Telegram polling failed. Check token, network and webhook settings.");
+                try {
+                    Thread.sleep(10000);
+                } catch (InterruptedException stopped) {
+                    return;
+                }
+            }
+        }
+    }
+
+    void handle(JsonNode message) throws IOException {
+        var chat = message.path("chat");
+        long id = chat.path("id").asLong(0);
+        if (!"private".equals(chat.path("type").asString("")) || id <= 0 ||
+                id != message.path("from").path("id").asLong(0) || (owner > 0 && id != owner)) return;
+        String text = message.path("text").asString("").strip();
+        if (text.equals("/id")) {
+            api.text(id, "Telegram ID " + id);
+            return;
+        }
+        if (owner <= 0) return;
+        if (text.isEmpty() || text.equals("/start") || text.equals("/help")) {
+            api.text(id, HELP);
+            return;
+        }
+        if (!slots.tryAcquire()) {
+            api.text(id, "Уже выполняются четыре задачи. Попробуй позже.");
+            return;
+        }
+        boolean scheduled = false;
+        try {
+            String[] parts = text.split("\\s+", 2);
+            Format format = parts.length == 2 && parts[0].startsWith("/")
+                    ? Format.valueOf(parts[0].substring(1).toUpperCase(Locale.ROOT)) : null;
+            URI url = URI.create(format == null ? text : parts[1]);
+            UUID job = jobs.submit(url, format).id();
+            threads.submit(() -> deliver(job));
+            scheduled = true;
+            api.text(id, "Принял задачу " + job);
+        } catch (IllegalArgumentException e) {
+            api.text(id, "Ссылка или формат не поддерживается. /help");
+        } catch (RejectedExecutionException e) {
+            api.text(id, "Очередь заполнена. Попробуй позже.");
+        } finally {
+            if (!scheduled) slots.release();
+        }
+    }
+
+    private void deliver(UUID job) {
+        try {
+            while (!threads.isShutdown()) {
+                var status = jobs.status(job);
+                switch (status.state()) {
+                    case QUEUED, RUNNING -> Thread.sleep(1000);
+                    case FAILED -> {
+                        api.text(owner, "Задача " + job + " завершилась с ошибкой " + status.error());
+                        return;
+                    }
+                    case READY -> {
+                        jobs.withFile(job, path -> {
+                            if (Files.size(path) > 50_000_000L) {
+                                sendLink(job, Files.size(path));
+                            } else {
+                                try {
+                                    api.upload(owner, path, status.format());
+                                } catch (IOException e) {
+                                    if (!downloads.enabled() || threads.isShutdown()) throw e;
+                                    sendLink(job, Files.size(path));
+                                }
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | NoSuchElementException e) {
+            LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + job);
+            if (!threads.isShutdown()) {
+                try {
+                    api.text(owner, "Не удалось отправить результат " + job + ". Проверь задачу через API.");
+                } catch (IOException ignored) {
+                    // The Telegram API may still be unavailable.
+                }
+            }
+        } finally {
+            slots.release();
+        }
+    }
+
+    private void sendLink(UUID job, long size) throws IOException {
+        if (!downloads.enabled()) {
+            api.text(owner, "Файл больше 50 МБ. Скачай через SSH-туннель до удаления файла.\n"
+                    + "http://127.0.0.1:8080/api/v1/jobs/" + job + "/download");
+            return;
+        }
+        var link = downloads.issue(job);
+        long seconds = java.time.Duration.between(java.time.Instant.now(), link.expiresAt()).toSeconds();
+        api.downloadButton(owner, "Файл готов · %.1f МБ\nСсылка действует ещё около %d мин."
+                .formatted(size / 1_000_000.0, Math.max(1, (seconds + 59) / 60)), link.url());
+    }
+
+    public void close() {
+        threads.shutdownNow();
+        api.close();
+        threads.close();
+    }
+}
