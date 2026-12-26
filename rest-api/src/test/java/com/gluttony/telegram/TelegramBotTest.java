@@ -339,7 +339,7 @@ class TelegramBotTest {
             assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("accepted")));
             assertTrue(next("sendAudio").contains("rename"));
             assertTrue(next("deleteMessage").contains("\"message_id\":88"));
-            bot.handle(message(43, "private", "https://audio.test/one"));
+            bot.handle(message(43, "private", "https://audio.test/one\u00a0"));
             next("sendMessage");
             var cached = next("sendAudio");
             assertTrue(cached.contains("cached-audio") && cached.contains("rename"));
@@ -349,10 +349,14 @@ class TelegramBotTest {
             bot.callback(renameClick(43, 102));
             next("answerCallbackQuery");
             next("sendMessage");
-            bot.handle(message(43, "private", "Новое имя.mp3"));
+            var reply = message(43, "private", "Новое имя.mp3");
+            ((tools.jackson.databind.node.ObjectNode) reply).put("message_id", 99);
+            bot.handle(reply);
             var renamed = next("sendAudio");
-            assertTrue(renamed.contains("filename=\"Новое имя.mp3\"") && renamed.contains("Artist")
+            assertTrue(renamed.contains("filename=\"Новое имя.mp3\"") && !renamed.contains("performer") && !renamed.contains("TPE1") && renamed.contains("TIT2")
                     && renamed.contains("name=\"title\"\r\n\r\nНовое имя\r\n"));
+            assertTrue(next("deleteMessage").contains("\"message_id\":88"));
+            assertTrue(next("deleteMessage").contains("\"message_id\":99"));
             String deletion = next("deleteMessage");
             assertTrue(deletion.contains("\"message_id\":102") && deletion.contains("\"chat_id\":43"));
             bot.callback(renameClick(42, 101));

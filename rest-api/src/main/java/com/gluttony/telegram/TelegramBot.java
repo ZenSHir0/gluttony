@@ -141,7 +141,7 @@ public final class TelegramBot implements AutoCloseable {
                 api.text(id, text("limit"));
             return;
         }
-        if (renames.consume(id, text, uploads, threads)) return;
+        if (renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
         if (text.equals("/id")) {
             api.text(id, text("user.id").replace("{id}", Long.toString(id)));
             return;
@@ -163,7 +163,7 @@ public final class TelegramBot implements AutoCloseable {
                         case "/mp4" -> Format.MP4;
                         default -> throw new IllegalArgumentException();
                     } : null;
-            URI url = URI.create(format == null ? text : parts[1]);
+            URI url = URI.create((format == null ? text : parts[1]).replaceAll("(?U)^\\s+|\\s+$", ""));
             var work = open ? shared.join(jobs, url, format, id) : new SharedRequests.Work(jobs.submit(url, format).id());
             try {
                 threads.submit(() -> deliver(work, id));

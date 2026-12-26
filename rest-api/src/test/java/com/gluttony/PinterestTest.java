@@ -25,15 +25,34 @@ class PinterestTest {
     }
 
     @Test
+    void personalLinkResolvesEvenWhenShortDomainIsUnavailable() throws Exception {
+        var ex = new PinterestExtractor(uri -> {
+            if (uri.getHost().equals("i.pinimg.com")) return new ByteArrayInputStream("RIFF1234WEBP".getBytes());
+            assertEquals("https://www.pinterest.com/pin/636977941056313647/", uri.toString());
+            return new ByteArrayInputStream("""
+                    <script>{"entityId":"636977941056313647","imageLargeUrl":"https://i.pinimg.com/a.jpg"}</script>
+                    """.getBytes());
+        }, uri -> {
+            assertEquals("https://api.pinterest.com/url_shortener/puC0wwUaY/redirect/", uri.toString());
+            return URI.create("https://www.pinterest.ru/pin/636977941056313647/sent/?invite_code=test&sender=42");
+        });
+        assertEquals(Format.ZIP, ex.fetch(URI.create("https://pin.it/puC0wwUaY"), dir, null).format());
+    }
+
+    @Test
     void sharedPinUsesCanonicalUrlWithoutInviteParameters() throws Exception {
         var fixture = extractor("""
                 <script>{"entityId":"123456789","imageLargeUrl":"https://i.pinimg.com/a.jpg"}</script>
                 """);
         URI shared = URI.create("https://www.pinterest.ru/pin/123456789/sent/?invite_code=test&sender=42");
-        var ex = new PinterestExtractor(fixture.transport(), uri -> switch (uri.getHost()) {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var ex = new PinterestExtractor(fixture.transport(), uri -> {
+            if (calls.getAndIncrement() == 0) throw new java.io.IOException("Direct lookup unavailable");
+            return switch (uri.getHost()) {
             case "pin.it" -> URI.create("https://api.pinterest.com/url_shortener/abc/redirect/");
             case "api.pinterest.com" -> shared;
             default -> fail("Should fetch the canonical pin directly");
+            };
         });
         assertTrue(ex.supports(shared));
         assertTrue(ex.supports(URI.create("https://ru.pinterest.com/pin/123456789/sent/")));

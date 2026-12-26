@@ -8,7 +8,7 @@ import static com.gluttony.core.Messages.text;
 
 final class AudioRenames {
     private record Message(long chat, long id) {}
-    private record Pending(Message original, UUID job, long started) {}
+    private record Pending(Message original, UUID job, long prompt, long started) {}
     private final LinkedHashMap<Message, UUID> sent = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Pending> waiting = new LinkedHashMap<>();
     private final Set<Message> sending = ConcurrentHashMap.newKeySet();
@@ -39,8 +39,8 @@ final class AudioRenames {
             return;
         }
         api.answer(callback, null);
-        api.text(chat, text("rename.prompt"));
-        waiting.put(chat, new Pending(key, job, System.nanoTime()));
+        long prompt = api.text(chat, text("rename.prompt"));
+        waiting.put(chat, new Pending(key, job, prompt, System.nanoTime()));
         if (waiting.size() > 512) waiting.pollFirstEntry();
     }
 
@@ -53,7 +53,7 @@ final class AudioRenames {
     }
 
     // Only the polling thread consumes chat input. Reuploads run on bounded delivery slots.
-    boolean consume(long chat, String input, Semaphore uploads, ExecutorService executor) throws IOException {
+    boolean consume(long chat, long reply, String input, Semaphore uploads, ExecutorService executor) throws IOException {
         var pending = waiting.get(chat);
         if (pending == null) return false;
         if (input.equals("/cancel")) {
@@ -85,7 +85,7 @@ final class AudioRenames {
         try {
             executor.execute(() -> {
                 try {
-                    replace(pending, name);
+                    replace(pending, name, reply);
                 } finally {
                     sending.remove(pending.original());
                     uploads.release();
@@ -99,7 +99,7 @@ final class AudioRenames {
         return true;
     }
 
-    private void replace(Pending pending, String name) {
+    private void replace(Pending pending, String name, long reply) {
         long chat = pending.original().chat();
         boolean[] delivered = {false};
         try {
@@ -108,6 +108,13 @@ final class AudioRenames {
                 remember(chat, message, pending.job());
                 delivered[0] = true;
             });
+            for (long id : new long[]{pending.prompt(), reply}) {
+                try {
+                    api.delete(chat, id);
+                } catch (IOException ignored) {
+                    // Cleanup is independent of deleting the original track.
+                }
+            }
             api.delete(chat, pending.original().id());
             synchronized (this) { sent.remove(pending.original()); }
         } catch (IOException | NoSuchElementException e) {

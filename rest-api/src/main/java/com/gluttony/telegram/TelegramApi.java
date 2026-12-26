@@ -115,7 +115,27 @@ final class TelegramApi implements AutoCloseable {
     }
 
     long renamed(long chat, Path file, String name) throws IOException {
-        var sent = sendFile(chat, file, Format.MP3, null, name);
+        Path copy = java.nio.file.Files.createTempFile(file.getParent(), "rename-", ".mp3");
+        List<Batch> sent;
+        try {
+            var process = new ProcessBuilder(ffmpeg, "-nostdin", "-v", "error", "-y",
+                    "-protocol_whitelist", "file", "-i", file.toAbsolutePath().toString(),
+                    "-map", "0:a:0", "-map", "0:v:0?", "-c", "copy", "-map_metadata", "-1",
+                    "-metadata", "title=" + name, "-id3v2_version", "3", copy.toAbsolutePath().toString())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            try {
+                if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) || process.exitValue() != 0)
+                    throw new IOException("Cannot update MP3 tags");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            } finally {
+                if (process.isAlive()) process.destroyForcibly();
+            }
+            sent = sendFile(chat, copy, Format.MP3, null, name);
+        } finally {
+            java.nio.file.Files.deleteIfExists(copy);
+        }
         if (sent.isEmpty() || sent.getFirst().messageId() <= 0) throw new IOException("Missing Telegram audio confirmation");
         return sent.getFirst().messageId();
     }
@@ -147,7 +167,7 @@ final class TelegramApi implements AutoCloseable {
             fields += part(boundary, "reply_markup", json.writeValueAsString(renameButton()));
             String title = name == null ? tags.title() : name;
             if (!title.isBlank()) fields += part(boundary, "title", title);
-            if (!tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
+            if (name == null && !tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
         }
         var body = new ArrayList<HttpRequest.BodyPublisher>();
         body.add(ofString(fields));

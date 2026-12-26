@@ -64,6 +64,16 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
         if (!supports(url) || format != null && !accepts(format)) throw new IllegalArgumentException();
         List<Attachment> files;
         try {
+            if ("pin.it".equalsIgnoreCase(url.getHost())) {
+                String token = url.getRawPath().substring(1).replaceFirst("/$", "");
+                URI endpoint = URI.create("https://api.pinterest.com/url_shortener/" + token + "/redirect/");
+                try {
+                    URI target = redirects.next(endpoint);
+                    if (supports(target) && PIN.matcher(target.getRawPath()).matches()) url = target;
+                } catch (IOException | IllegalArgumentException ignored) {
+                    // Fall back to the original short URL if Pinterest changes its redirect endpoint.
+                }
+            }
             for (int hop = 0; !PIN.matcher(url.getRawPath()).matches(); hop++) {
                 if (hop >= 4) throw new ExtractionException(LOOKUP_FAILED);
                 url = redirects.next(url);
