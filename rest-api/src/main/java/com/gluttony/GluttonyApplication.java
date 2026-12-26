@@ -13,6 +13,7 @@ import com.gluttony.tiktok.TikTokPhotos;
 import com.gluttony.twitter.TwitterExtractor;
 import com.gluttony.twitter.TwitterArchive;
 import com.gluttony.instagram.InstagramExtractor;
+import com.gluttony.pinterest.PinterestExtractor;
 import com.gluttony.core.Format;
 import com.gluttony.media.MediaFiles;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -97,6 +98,11 @@ public class GluttonyApplication {
     @Bean
     InstagramExtractor instagramPosts(YtDlpRunner runner, Mp3Encoder encoder, InstagramExtractor.Transport transport) {
         return new InstagramExtractor(runner, encoder.executable(), transport, Format.ZIP);
+    }
+
+    @Bean
+    PinterestExtractor pinterest() {
+        return new PinterestExtractor(MediaFiles.http(), PinterestExtractor::redirect);
     }
 
     @Bean

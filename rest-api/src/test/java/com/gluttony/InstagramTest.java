@@ -29,6 +29,22 @@ class InstagramTest {
     }
 
     @Test
+    void photoWithoutInlineJson() throws Exception {
+        var ex = new InstagramExtractor((folder, args, reason) -> fail(), "unused", uri -> {
+            if (uri.getHost().equals("www.instagram.com")) return new ByteArrayInputStream("""
+                    <meta property="og:type" content="article">
+                    <meta content="https://www.instagram.com/author/p/ABC/" property="og:url">
+                    <meta property="og:image" content="https://pic.fbcdn.net/a?q=1&amp;b=2">
+                    """.getBytes());
+            assertEquals("https://pic.fbcdn.net/a?q=1&b=2", uri.toString());
+            return new ByteArrayInputStream("RIFF1234WEBP".getBytes());
+        }, Format.ZIP);
+        try (var zip = new ZipFile(ex.extract(URI.create("https://instagram.com/p/ABC/"), dir, Format.ZIP).toFile())) {
+            assertEquals(1, zip.size());
+        }
+    }
+
+    @Test
     void readsAllPhotosFromPublicEmbed() throws Exception {
         try (var zip = new ZipFile(post("""
             "edge_sidecar_to_children":{"count":2,"edges":[

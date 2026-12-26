@@ -56,6 +56,19 @@ final class TelegramApi implements AutoCloseable {
     }
 
     void upload(long chat, Path file, Format format, String caption) throws IOException {
+        if (format != Format.MP4) {
+            sendFile(chat, file, format, caption);
+            return;
+        }
+        Path prepared = TelegramVideo.prepare(ffmpeg, file);
+        try {
+            sendFile(chat, prepared, format, caption);
+        } finally {
+            java.nio.file.Files.deleteIfExists(prepared);
+        }
+    }
+
+    private void sendFile(long chat, Path file, Format format, String caption) throws IOException {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
@@ -63,6 +76,7 @@ final class TelegramApi implements AutoCloseable {
         };
         String boundary = "gluttony-" + UUID.randomUUID();
         String fields = part(boundary, "chat_id", Long.toString(chat));
+        if (format == Format.MP4) fields += part(boundary, "supports_streaming", "true");
         if (caption != null) fields += captionFields(boundary, caption);
         if (format == Format.MP3) {
             var tags = AudioTags.read(file.toAbsolutePath().getParent());
@@ -88,7 +102,7 @@ final class TelegramApi implements AutoCloseable {
         String boundary = "gluttony-" + UUID.randomUUID();
         var body = new ArrayList<HttpRequest.BodyPublisher>();
         body.add(ofString(part(boundary, "chat_id", Long.toString(chat))));
-        var media = new ArrayList<Map<String, String>>();
+        var media = new ArrayList<Map<String, Object>>();
         boolean group = items.size() > 1;
         String method = "sendMediaGroup";
         for (Path file : items) {
@@ -99,11 +113,18 @@ final class TelegramApi implements AutoCloseable {
             String field = group ? "item" + media.size() : type;
             if (group) {
                 String ref = "attach://" + field;
-                media.add(media.isEmpty() && caption != null
-                        ? Map.of("type", type, "media", ref, "caption", caption, "parse_mode", "HTML")
-                        : Map.of("type", type, "media", ref));
+                var item = new java.util.HashMap<String, Object>();
+                item.put("type", type);
+                item.put("media", ref);
+                if (video) item.put("supports_streaming", true);
+                if (media.isEmpty() && caption != null) {
+                    item.put("caption", caption);
+                    item.put("parse_mode", "HTML");
+                }
+                media.add(item);
             } else {
                 method = video ? "sendVideo" : "sendPhoto";
+                if (video) body.add(ofString(part(boundary, "supports_streaming", "true")));
                 if (caption != null) body.add(ofString(captionFields(boundary, caption)));
             }
             body.add(ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field

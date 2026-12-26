@@ -9,6 +9,7 @@ include(
     "extractors:extractor-tiktok",
     "extractors:extractor-twitter",
     "extractors:extractor-instagram",
+    "extractors:extractor-pinterest",
     "processing",
     "storage",
     "job-orchestrator",

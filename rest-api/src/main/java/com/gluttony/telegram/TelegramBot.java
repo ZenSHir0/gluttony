@@ -148,8 +148,7 @@ public final class TelegramBot implements AutoCloseable {
                     case READY -> {
                         var cards = TwitterCard.render(jobs.post(job));
                         jobs.withFile(job, path -> {
-                            boolean large = status.format() == Format.MP4 && Files.size(path) > 50_000_000L;
-                            String caption = !large && status.format() != Format.TXT && cards.size() == 1
+                            String caption = status.format() != Format.TXT && cards.size() == 1
                                     && cards.getFirst().length() <= 1024 ? cards.getFirst() : null;
                             if (caption == null) api.postCards(owner, cards);
                             if (status.format() == Format.TXT) {
@@ -158,7 +157,7 @@ public final class TelegramBot implements AutoCloseable {
                                 api.album(owner, path, caption);
                             } else if (status.format() != Format.MP3 && status.format() != Format.MP4) {
                                 throw new IOException("Unexpected Telegram format");
-                            } else if (Files.size(path) > 50_000_000L) {
+                            } else if (status.format() == Format.MP3 && Files.size(path) > 50_000_000L) {
                                 sendLink(job, Files.size(path));
                             } else {
                                 try {

@@ -28,14 +28,17 @@ final class TelegramAlbum {
                         if (!name.matches("[0-9]+-(photo[.](jpg|png|webp)|video[.]mp4)"))
                             throw new IOException("Unexpected attachment");
                         boolean video = name.endsWith(".mp4");
-                        if (entry.getSize() <= 0 || entry.getSize() > 50_000_000L)
+                        if (entry.getSize() <= 0 || entry.getSize() > (video ? 500L * 1024 * 1024 : 50_000_000L))
                             throw new IOException("Invalid attachment size");
                         Path file = Files.createTempFile(archive.getParent(), "tg-", name.substring(name.lastIndexOf('.')));
                         temporary.add(file);
                         try (var in = zip.getInputStream(entry); var out = Files.newOutputStream(file)) {
                             in.transferTo(out);
                         }
-                        if (!video && (name.endsWith(".webp") || Files.size(file) > 10_000_000L)) {
+                        if (video) {
+                            file = TelegramVideo.prepare(ffmpeg, file);
+                            temporary.add(file);
+                        } else if (name.endsWith(".webp") || Files.size(file) > 10_000_000L) {
                             Path jpeg = Files.createTempFile(archive.getParent(), "tg-", ".jpg");
                             temporary.add(jpeg);
                             convert(ffmpeg, file, jpeg);

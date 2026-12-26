@@ -207,6 +207,7 @@ dependencies {
     implementation(project(":extractors:extractor-tiktok"))
     implementation(project(":extractors:extractor-twitter"))
     implementation(project(":extractors:extractor-instagram"))
+    implementation(project(":extractors:extractor-pinterest"))
     implementation(project(":processing"))
     implementation(project(":storage"))
     testImplementation("org.springframework.boot:spring-boot-starter-test")

@@ -5,6 +5,7 @@ import com.gluttony.core.Format;
 import com.gluttony.license.MediaLicense;
 import com.gluttony.media.MediaExtractor;
 import com.gluttony.media.MediaFiles;
+import com.gluttony.media.OpenGraph;
 import com.gluttony.media.MediaFiles.Attachment;
 import com.gluttony.media.YtDlpRunner;
 import tools.jackson.databind.JsonNode;
@@ -59,18 +60,24 @@ public final class InstagramExtractor extends MediaExtractor {
         boolean reel = output == Format.MP4;
         URI page = URI.create("https://www.instagram.com/" + (reel ? "reel/" : "p/") + code + "/");
         JsonNode post;
+        List<Attachment> items;
+        var fallback = new ArrayList<JsonNode>();
         try {
-            post = lookup(page, code);
-        } catch (IOException e) {
+            post = lookup(page, code, fallback);
+            items = parse(post);
+        } catch (IOException first) {
             if (reel) return super.extract(page, dir, format);
             try {
-                post = lookup(page.resolve("embed/captioned/"), code);
-            } catch (IOException fallback) {
-                fallback.addSuppressed(e);
-                throw new ExtractionException(LOOKUP_FAILED, fallback);
+                post = lookup(page.resolve("embed/captioned/"), code, fallback);
+                items = parse(post);
+            } catch (IOException second) {
+                if (first instanceof ExtractionException failure && failure.reason() == NO_MEDIA) throw first;
+                if (second instanceof ExtractionException failure && failure.reason() == NO_MEDIA) throw second;
+                if (fallback.isEmpty()) throw new ExtractionException(LOOKUP_FAILED, second);
+                post = fallback.getFirst();
+                items = parse(post);
             }
         }
-        List<Attachment> items = parse(post);
         if (items.stream().anyMatch(a -> !a.photo())) {
             String caption = post.path("caption").path("text").asString(
                     post.path("edge_media_to_caption").path("edges").path(0).path("node").path("text").asString(""));
@@ -79,14 +86,20 @@ public final class InstagramExtractor extends MediaExtractor {
         return new MediaFiles(transport).download(items, dir, reel);
     }
 
-    private JsonNode lookup(URI page, String code) throws IOException {
+    private JsonNode lookup(URI page, String code, List<JsonNode> fallback) throws IOException {
         try (var in = transport.open(page)) {
             byte[] data = in.readNBytes(PAGE_LIMIT + 1);
             if (data.length > PAGE_LIMIT) throw new ExtractionException(TOO_LARGE);
-            var scripts = SCRIPT.matcher(new String(data, StandardCharsets.UTF_8));
+            String html = new String(data, StandardCharsets.UTF_8);
+            var scripts = SCRIPT.matcher(html);
             while (scripts.find()) {
                 String script = scripts.group(1).strip();
-                if (!script.startsWith("{") || !script.contains(code)) continue;
+                if (!script.contains(code)) continue;
+                if (script.startsWith("window.__additionalDataLoaded(") || script.startsWith("window._sharedData")) {
+                    int start = script.indexOf('{'), end = script.lastIndexOf('}');
+                    if (start >= 0 && end > start) script = script.substring(start, end + 1);
+                }
+                if (!script.startsWith("{") && !script.startsWith("[")) continue;
                 try {
                     JsonNode result = find(JSON.readTree(script), code);
                     if (result != null) return result;
@@ -94,16 +107,34 @@ public final class InstagramExtractor extends MediaExtractor {
                     // Inline JavaScript is not necessarily JSON.
                 }
             }
+            var meta = OpenGraph.read(html);
+            String canonical = meta.getOrDefault("og:url", "");
+            if (output == Format.ZIP && canonical.endsWith("/p/" + code + "/")
+                    && "article".equals(meta.get("og:type")) && meta.containsKey("og:image")
+                    && meta.keySet().stream().noneMatch(key -> key.startsWith("og:video"))
+                    && !html.contains("GraphSidecar") && !html.contains("edge_sidecar_to_children")) {
+                fallback.add(JSON.createObjectNode().put("display_url", meta.get("og:image")));
+            }
         }
         throw new ExtractionException(LOOKUP_FAILED);
     }
 
     private static JsonNode find(JsonNode node, String code) {
         if (code.equals(node.path("code").asString("")) || code.equals(node.path("shortcode").asString(""))) {
-            if (node.path("if_not_gated_logged_out").isObject()) return node.path("if_not_gated_logged_out");
+            if (node.path("if_not_gated_logged_out").isObject()) node = node.path("if_not_gated_logged_out");
             if (node.has("image_versions2") || node.has("display_url") || node.has("video_versions")
                     || node.has("video_url") || node.has("edge_sidecar_to_children") || node.has("carousel_media")) {
                 return node;
+            }
+        }
+        if (node.isString()) {
+            String nested = node.asString().strip();
+            if (nested.startsWith("{") && nested.contains(code) && nested.contains("shortcode_media")) {
+                try {
+                    return find(JSON.readTree(nested).path("shortcode_media"), code);
+                } catch (tools.jackson.core.JacksonException ignored) {
+                    return null;
+                }
             }
         }
         if (node.isContainer()) {
