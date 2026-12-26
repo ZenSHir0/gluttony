@@ -47,7 +47,7 @@ public abstract class MediaExtractor implements Extractor {
         if (!track.matches()) throw new ExtractionException(INVALID_TRACK);
         String id = track.group(1);
         String license = track.group(2);
-        boolean licensed = false
+        boolean licensed = false;
                 // List.of("cc0", "cc0 1.0", "cc-zero", "public-domain", "public domain")
                 // .contains(license.toLowerCase(Locale.ROOT));
         boolean video = format == Format.MP4;
