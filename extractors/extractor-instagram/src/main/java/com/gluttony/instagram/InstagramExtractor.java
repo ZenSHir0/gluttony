@@ -5,7 +5,6 @@ import com.gluttony.core.Format;
 import com.gluttony.license.MediaLicense;
 import com.gluttony.media.MediaExtractor;
 import com.gluttony.media.MediaFiles;
-import com.gluttony.media.OpenGraph;
 import com.gluttony.media.MediaFiles.Attachment;
 import com.gluttony.media.YtDlpRunner;
 import tools.jackson.databind.JsonNode;
@@ -59,24 +58,31 @@ public final class InstagramExtractor extends MediaExtractor {
         String code = match.group(2);
         boolean reel = output == Format.MP4;
         URI page = URI.create("https://www.instagram.com/" + (reel ? "reel/" : "p/") + code + "/");
-        JsonNode post;
-        List<Attachment> items;
-        var fallback = new ArrayList<JsonNode>();
-        try {
-            post = lookup(page, code, fallback);
-            items = parse(post);
-        } catch (IOException first) {
-            if (reel) return super.extract(page, dir, format);
+        JsonNode post = null;
+        List<Attachment> items = null;
+        StringBuilder diagnostic = new StringBuilder("stage=instagram");
+        ExtractionException incomplete = null;
+        for (String endpoint : reel ? List.of("") : List.of("", "embed/captioned/", "embed/")) {
             try {
-                post = lookup(page.resolve("embed/captioned/"), code, fallback);
+                post = lookup(endpoint.isEmpty() ? page : page.resolve(endpoint), code);
                 items = parse(post);
-            } catch (IOException second) {
-                if (first instanceof ExtractionException failure && failure.reason() == NO_MEDIA) throw first;
-                if (second instanceof ExtractionException failure && failure.reason() == NO_MEDIA) throw second;
-                if (fallback.isEmpty()) throw new ExtractionException(LOOKUP_FAILED, second);
-                post = fallback.getFirst();
-                items = parse(post);
+                break;
+            } catch (IOException e) {
+                if (e instanceof ExtractionException failure) {
+                    if (failure.reason() == TOO_LARGE) throw failure;
+                    if (failure.reason() == NO_MEDIA) incomplete = failure;
+                }
+                String label = endpoint.isEmpty() ? "page" : endpoint.contains("captioned") ? "captioned" : "embed";
+                String message = String.valueOf(e.getMessage());
+                diagnostic.append(" ").append(label).append("=")
+                        .append(message.matches("HTTP [0-9]{3} from .*") ? message.substring(5, 8)
+                                : e instanceof ExtractionException failure ? failure.reason() : e.getClass().getSimpleName());
             }
+        }
+        if (items == null) {
+            if (reel) return super.extract(page, dir, format);
+            if (incomplete != null) throw incomplete;
+            throw new ExtractionException(LOOKUP_FAILED, null, diagnostic.toString());
         }
         if (items.stream().anyMatch(a -> !a.photo())) {
             String caption = post.path("caption").path("text").asString(
@@ -86,7 +92,7 @@ public final class InstagramExtractor extends MediaExtractor {
         return new MediaFiles(transport).download(items, dir, reel);
     }
 
-    private JsonNode lookup(URI page, String code, List<JsonNode> fallback) throws IOException {
+    private JsonNode lookup(URI page, String code) throws IOException {
         try (var in = transport.open(page)) {
             byte[] data = in.readNBytes(PAGE_LIMIT + 1);
             if (data.length > PAGE_LIMIT) throw new ExtractionException(TOO_LARGE);
@@ -95,6 +101,13 @@ public final class InstagramExtractor extends MediaExtractor {
             while (scripts.find()) {
                 String script = scripts.group(1).strip();
                 if (!script.contains(code)) continue;
+                // Public embeds wrap the JSON in ServerJS. Only read data, never execute the script.
+                int handle = script.indexOf("s.handle({");
+                if (handle >= 0) {
+                    int end = script.indexOf("});requireLazy(", handle);
+                    if (end < 0) end = script.lastIndexOf("});");
+                    if (end > handle) script = script.substring(handle + "s.handle(".length(), end + 1);
+                }
                 if (script.startsWith("window.__additionalDataLoaded(") || script.startsWith("window._sharedData")) {
                     int start = script.indexOf('{'), end = script.lastIndexOf('}');
                     if (start >= 0 && end > start) script = script.substring(start, end + 1);
@@ -107,13 +120,11 @@ public final class InstagramExtractor extends MediaExtractor {
                     // Inline JavaScript is not necessarily JSON.
                 }
             }
-            var meta = OpenGraph.read(html);
-            String canonical = meta.getOrDefault("og:url", "");
-            if (output == Format.ZIP && canonical.endsWith("/p/" + code + "/")
-                    && "article".equals(meta.get("og:type")) && meta.containsKey("og:image")
-                    && meta.keySet().stream().noneMatch(key -> key.startsWith("og:video"))
-                    && !html.contains("GraphSidecar") && !html.contains("edge_sidecar_to_children")) {
-                fallback.add(JSON.createObjectNode().put("display_url", meta.get("og:image")));
+            // og:image can be a square crop or a play-button poster, even for og:type=article.
+            if (output == Format.ZIP && html.contains("data-media-type=\"GraphImage\"")
+                    && html.contains("data-permalink=\"https://www.instagram.com/p/" + code + "/")) {
+                var image = Pattern.compile("<img\\s+class=\"EmbeddedMediaImage\"[^>]{0,4096}?\\ssrc=\"([^\"]+)\"").matcher(html);
+                if (image.find()) return JSON.createObjectNode().put("display_url", image.group(1).replace("&amp;", "&"));
             }
         }
         throw new ExtractionException(LOOKUP_FAILED);
@@ -131,7 +142,9 @@ public final class InstagramExtractor extends MediaExtractor {
             String nested = node.asString().strip();
             if (nested.startsWith("{") && nested.contains(code) && nested.contains("shortcode_media")) {
                 try {
-                    return find(JSON.readTree(nested).path("shortcode_media"), code);
+                    JsonNode data = JSON.readTree(nested);
+                    if (data.has("gql_data")) data = data.path("gql_data");
+                    return find(data.path("shortcode_media"), code);
                 } catch (tools.jackson.core.JacksonException ignored) {
                     return null;
                 }
@@ -165,7 +178,7 @@ public final class InstagramExtractor extends MediaExtractor {
     }
 
     private static Attachment attachment(JsonNode item) throws ExtractionException {
-        boolean video = item.path("is_video").asBoolean(false) || item.path("media_type").asInt(0) == 2
+        boolean video = item.path("__typename").asString("").endsWith("Video") || item.path("is_video").asBoolean(false) || item.path("media_type").asInt(0) == 2
                 || item.path("video_versions").size() > 0 || item.path("video_url").isString();
         JsonNode versions = video ? item.path("video_versions") : item.path("image_versions2").path("candidates");
         String src = item.path(video ? "video_url" : "display_url").asString("");
@@ -177,6 +190,7 @@ public final class InstagramExtractor extends MediaExtractor {
                 best = area;
             }
         }
+        if (src.isBlank()) throw new ExtractionException(NO_MEDIA);
         URI uri;
         try {
             uri = URI.create(src);
