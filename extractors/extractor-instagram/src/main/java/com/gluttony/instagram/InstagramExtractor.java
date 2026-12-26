@@ -2,6 +2,7 @@ package com.gluttony.instagram;
 
 import com.gluttony.core.ExtractionException;
 import com.gluttony.core.Format;
+import com.gluttony.license.MediaLicense;
 import com.gluttony.media.MediaExtractor;
 import com.gluttony.media.MediaFiles;
 import com.gluttony.media.MediaFiles.Attachment;
@@ -73,10 +74,7 @@ public final class InstagramExtractor extends MediaExtractor {
         if (items.stream().anyMatch(a -> !a.photo())) {
             String caption = post.path("caption").path("text").asString(
                     post.path("edge_media_to_caption").path("edges").path(0).path("node").path("text").asString(""));
-            if (caption.lines().map(String::strip).noneMatch(line ->
-                    line.matches("(?i)(license: *)?(cc0( 1[.]0)?|public domain)"))) {
-                throw new ExtractionException(TRACK_NOT_ALLOWED);
-            }
+            MediaLicense.requireForVideo(caption);
         }
         return new MediaFiles(transport).download(items, dir, reel);
     }

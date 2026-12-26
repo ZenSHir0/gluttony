@@ -8,9 +8,14 @@ import java.util.concurrent.TimeUnit;
 public record Mp3Encoder(String executable) {
     public Path encode(Path source, Path workDir) throws IOException, InterruptedException {
         Path output = workDir.resolve("audio.mp3");
-        Process process = new ProcessBuilder(executable, "-nostdin", "-v", "error", "-n",
+        var builder = new ProcessBuilder(executable, "-nostdin", "-v", "error", "-n",
                 "-protocol_whitelist", "file", "-i", source.toAbsolutePath().toString(),
-                "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", output.toAbsolutePath().toString())
+                "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3");
+        var tags = AudioTags.read(workDir);
+        if (!tags.title().isBlank()) builder.command().addAll(java.util.List.of("-metadata", "title=" + tags.title()));
+        if (!tags.artist().isBlank()) builder.command().addAll(java.util.List.of("-metadata", "artist=" + tags.artist()));
+        builder.command().add(output.toAbsolutePath().toString());
+        Process process = builder
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {

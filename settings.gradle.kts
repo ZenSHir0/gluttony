@@ -2,6 +2,7 @@ rootProject.name = "gluttony"
 
 include(
     "core-api",
+    "license-policy",
     "extractors:extractor-soundcloud",
     "extractors:common",
     "extractors:extractor-youtube",

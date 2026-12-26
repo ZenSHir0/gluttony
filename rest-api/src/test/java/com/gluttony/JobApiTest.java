@@ -142,7 +142,7 @@ class JobApiTest {
                     assertTrue(args.contains("--simulate"));
                     String license = switch (URI.create(args.getLast()).getPath()) {
                         case "/blocked" -> "all-rights-reserved";
-                        case "/shorts/abcd_123-45", "/@demo/video/321" -> "NA";
+                        case "/shorts/abcd_123-45", "/@demo/video/321" -> "Public Domain";
                         case "/public" -> "Public Domain";
                         default -> "cc0";
                     };
@@ -154,6 +154,8 @@ class JobApiTest {
                         default -> "Soundcloud:123:";
                     };
                     Files.writeString(dir.resolve("track.txt"), media + license);
+                    Files.writeString(dir.resolve("title.txt"), "Sample Title");
+                    Files.writeString(dir.resolve("artist.txt"), "Sample Artist");
                     return;
                 }
                 if (args.getLast().contains("soundcloud")) assertEquals("https://api.soundcloud.com/tracks/123", args.getLast());
@@ -162,11 +164,13 @@ class JobApiTest {
                 if (wav.toString().endsWith(".mp4")) {
                     assertTrue(args.get(args.indexOf("--format") + 1).contains("ext=mp4"));
                     if (args.getLast().contains("/shorts/") || args.getLast().endsWith("/321")) {
-                        assertEquals("bestvideo[ext=mp4][acodec=none]", args.get(args.indexOf("--format") + 1));
-                        assertEquals(ExtractionException.Reason.VIDEO_ONLY_UNAVAILABLE, phase);
+                        var selector = args.get(args.indexOf("--format") + 1);
+                        assertTrue(selector.contains("+bestaudio") && !selector.contains("[acodec=none]"));
+                        assertEquals(ExtractionException.Reason.DOWNLOAD_FAILED, phase);
                     }
                     int code = new ProcessBuilder(encoder.executable(), "-v", "error", "-f", "lavfi", "-i",
-                            "color=s=32x32:d=0.1", "-c:v", "mpeg4", wav.toString()).inheritIO().start().waitFor();
+                            "color=s=32x32:d=0.3", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
+                            "-c:a", "aac", "-c:v", "mpeg4", wav.toString()).inheritIO().start().waitFor();
                     if (code != 0) throw new IOException("Video fixture failed");
                     return;
                 }
@@ -303,7 +307,10 @@ class JobApiTest {
             assertEquals(output.mime, file.headers().firstValue("Content-Type").orElseThrow());
             assertTrue(file.headers().firstValue("Content-Disposition").orElseThrow().endsWith("." + output.extension() + "\""));
             switch (output) {
-                case MP3 -> assertTrue(file.body().length > 100);
+                case MP3 -> {
+                    var tags = new String(file.body(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                    assertTrue(tags.startsWith("ID3") && tags.contains("TIT2") && tags.contains("TPE1"));
+                }
                 case MP4 -> assertEquals("ftyp", new String(file.body(), 4, 4));
                 case JSON -> assertEquals("test", mapper.readTree(file.body()).get("author_name").asString());
                 case TXT -> assertEquals("@test\nПривет", new String(file.body(), java.nio.charset.StandardCharsets.UTF_8));

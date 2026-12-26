@@ -1,6 +1,7 @@
 package com.gluttony.telegram;
 
 import com.gluttony.core.Format;
+import com.gluttony.processing.AudioTags;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -12,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.UUID;
 
 import static java.net.http.HttpRequest.BodyPublishers.*;
@@ -20,8 +23,10 @@ final class TelegramApi implements AutoCloseable {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ObjectMapper json = new ObjectMapper();
     private final URI base;
+    private final String ffmpeg;
 
-    TelegramApi(URI base) {
+    TelegramApi(URI base, String ffmpeg) {
+        this.ffmpeg = ffmpeg;
         this.base = base;
     }
 
@@ -61,15 +66,54 @@ final class TelegramApi implements AutoCloseable {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
-            default -> "document";
+            default -> throw new IOException("Unsupported upload format");
         };
         String boundary = "gluttony-" + UUID.randomUUID();
-        String prefix = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n"
-                + chat + "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
+        String fields = part(boundary, "chat_id", Long.toString(chat));
+        if (format == Format.MP3) {
+            var tags = AudioTags.read(file.toAbsolutePath().getParent());
+            if (!tags.title().isBlank()) fields += part(boundary, "title", tags.title());
+            if (!tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
+        }
+        String prefix = fields + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
                 + "\"; filename=\"gluttony." + format.extension() + "\"\r\nContent-Type: " + format.mime + "\r\n\r\n";
         String method = "send" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
         send(method, "multipart/form-data; boundary=" + boundary,
                 concat(ofString(prefix), ofFile(file), ofString("\r\n--" + boundary + "--\r\n")), 180);
+    }
+
+    void album(long chat, Path archive) throws IOException {
+        TelegramAlbum.deliver(archive, ffmpeg, items -> sendBatch(chat, items));
+    }
+
+    private void sendBatch(long chat, List<Path> items) throws IOException {
+        String boundary = "gluttony-" + UUID.randomUUID();
+        var body = new ArrayList<HttpRequest.BodyPublisher>();
+        body.add(ofString(part(boundary, "chat_id", Long.toString(chat))));
+        var media = new ArrayList<Map<String, String>>();
+        boolean group = items.size() > 1;
+        String method = "sendMediaGroup";
+        for (Path file : items) {
+            String ext = file.toString().substring(file.toString().lastIndexOf('.') + 1);
+            boolean video = ext.equals("mp4");
+            String type = video ? "video" : "photo";
+            String mime = video ? "video/mp4" : ext.equals("png") ? "image/png" : "image/jpeg";
+            String field = group ? "item" + media.size() : type;
+            if (group) media.add(Map.of("type", type, "media", "attach://" + field));
+            else method = video ? "sendVideo" : "sendPhoto";
+            body.add(ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
+                    + "\"; filename=\"" + field + "." + ext + "\"\r\nContent-Type: " + mime + "\r\n\r\n"));
+            body.add(ofFile(file));
+            body.add(ofString("\r\n"));
+        }
+        if (group) body.add(1, ofString(part(boundary, "media", json.writeValueAsString(media))));
+        body.add(ofString("--" + boundary + "--\r\n"));
+        send(method, "multipart/form-data; boundary=" + boundary,
+                concat(body.toArray(HttpRequest.BodyPublisher[]::new)), 300);
+    }
+
+    private static String part(String boundary, String name, String value) {
+        return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
     }
 
     private JsonNode send(String method, String type, HttpRequest.BodyPublisher body, int timeout) throws IOException {

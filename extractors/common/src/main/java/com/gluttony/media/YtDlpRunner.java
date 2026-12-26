@@ -16,6 +16,11 @@ public interface YtDlpRunner {
         return (directory, args, failure) -> {
             var builder = new ProcessBuilder(executable, "--ignore-config", "--no-playlist",
                     "--playlist-end", "2", "--no-warnings", "--socket-timeout", "15", "--retries", "2");
+            String proxyHost = System.getProperty("https.proxyHost", "");
+            if (!proxyHost.isBlank()) {
+                String proxyPort = System.getProperty("https.proxyPort", "443");
+                builder.command().addAll(List.of("--proxy", "http://" + proxyHost + ":" + proxyPort));
+            }
             builder.command().addAll(args);
             builder.directory(directory.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
             if (failure == Reason.LOOKUP_FAILED) {

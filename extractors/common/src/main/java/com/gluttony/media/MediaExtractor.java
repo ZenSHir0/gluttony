@@ -9,7 +9,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
+import com.gluttony.license.MediaLicense;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -33,36 +34,46 @@ public abstract class MediaExtractor implements Extractor {
 
     @Override
     public Path extract(URI url, Path workDir, Format format) throws IOException, InterruptedException {
-        return downloadMedia(url, workDir, format, false).file();
-    }
-
-    protected Result downloadMedia(URI url, Path workDir, Format format, boolean allowSilent)
-            throws IOException, InterruptedException {
         if (!supports(url) || !accepts(format)) throw new IllegalArgumentException("Invalid media request");
         Path metadata = workDir.resolve("track.txt");
         runner.run(workDir, List.of("--skip-download", "--simulate", "--print",
-                "%(extractor_key)s:%(id)s:%(license)s", "--", url.toASCIIString()), LOOKUP_FAILED);
+                "%(extractor_key)s:%(id)s:%(license)s",
+                "--print-to-file", "%(track,title|)s", "title.txt",
+                "--print-to-file", "%(artist,uploader|)s", "artist.txt",
+                "--", url.toASCIIString()), LOOKUP_FAILED);
         if (Files.size(metadata) > 256) throw new ExtractionException(INVALID_TRACK);
         var track = trackPattern.matcher(Files.readString(metadata).strip());
         if (!track.matches()) throw new ExtractionException(INVALID_TRACK);
         String id = track.group(1);
         String license = track.group(2);
-        boolean licensed = false;
-                // List.of("cc0", "cc0 1.0", "cc-zero", "public-domain", "public domain")
-                // .contains(license.toLowerCase(Locale.ROOT));
+        String filter = MediaLicense.downloadFilter(id, license);
         boolean video = format == Format.MP4;
-        if (!licensed && !(video && allowSilent)) throw new ExtractionException(TRACK_NOT_ALLOWED);
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");
-        String selector = video ? "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]" : "bestaudio/best";
-        if (!licensed) selector = "bestvideo[ext=mp4][acodec=none]";
-        String filter = "id=" + id + (licensed ? " & license=" + license : "");
-        var failure = licensed ? DOWNLOAD_FAILED : VIDEO_ONLY_UNAVAILABLE;
+        String selector = video
+                ? "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
+                : "bestaudio/best";
         runner.run(workDir, List.of("--ffmpeg-location", ffmpeg, "--format", selector,
                 "--merge-output-format", "mp4",
                 "--match-filter", filter, "--max-filesize", video ? "500M" : "200M",
                 "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString(),
-                "--", downloadUrl(url, id)), failure);
-        if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(failure);
-        return new Result(source, format, licensed ? null : "Видео без звука. Для аудиодорожки нет отметки CC0 или Public Domain.");
+                "--", downloadUrl(url, id)), DOWNLOAD_FAILED);
+        if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
+        if (video) verifyStreams(source);
+        return source;
+    }
+
+    private void verifyStreams(Path source) throws IOException, InterruptedException {
+        Process check = new ProcessBuilder(ffmpeg, "-nostdin", "-v", "error", "-xerror",
+                "-abort_on", "empty_output_stream", "-protocol_whitelist", "file",
+                "-i", source.toAbsolutePath().toString(), "-map", "0:v:0", "-map", "0:a:0",
+                "-t", "2", "-c:v", "copy", "-c:a", "pcm_s16le", "-f", "null", "-")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            if (!check.waitFor(30, TimeUnit.SECONDS)) throw new ExtractionException(TIMEOUT);
+            if (check.exitValue() != 0) throw new ExtractionException(AUDIO_MISSING);
+        } finally {
+            if (check.isAlive()) check.destroyForcibly().waitFor();
+        }
     }
 }

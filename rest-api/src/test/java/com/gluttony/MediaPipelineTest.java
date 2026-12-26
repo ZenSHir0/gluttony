@@ -1,0 +1,94 @@
+package com.gluttony;
+
+import com.gluttony.core.ExtractionException;
+import com.gluttony.core.Format;
+import com.gluttony.media.YtDlpRunner;
+import com.gluttony.processing.Mp3Encoder;
+import com.gluttony.soundcloud.SoundCloudExtractor;
+import com.gluttony.youtube.YouTubeExtractor;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MediaPipelineTest {
+    @TempDir Path temp;
+    private final String ffmpeg = System.getProperty("gluttony.ffmpeg");
+
+    private void run(String... args) throws Exception {
+        var command = new ArrayList<>(List.of(ffmpeg, "-nostdin", "-v", "error"));
+        command.addAll(List.of(args));
+        assertEquals(0, new ProcessBuilder(command).directory(temp.toFile()).inheritIO().start().waitFor());
+    }
+
+    @Test
+    void refusesSilentMp4() throws Exception {
+        run("-f", "lavfi", "-i", "color=s=64x64:d=0.5", "-c:v", "mpeg4", "silent.mp4");
+        var extractor = new YouTubeExtractor((dir, args, phase) -> {
+            if (args.contains("--simulate")) Files.writeString(dir.resolve("track.txt"), "Youtube:abcd_123-45:cc0");
+            else Files.copy(temp.resolve("silent.mp4"), dir.resolve("video.mp4"));
+        }, ffmpeg);
+        var error = assertThrows(ExtractionException.class, () -> extractor.fetch(
+                URI.create("https://youtu.be/abcd_123-45"), temp, Format.MP4));
+        assertEquals(ExtractionException.Reason.AUDIO_MISSING, error.reason());
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "test.ytdlp", matches = ".+")
+    void realToolsMergeAndEncodeLocalFixtures() throws Exception {
+        run("-f", "lavfi", "-i", "color=s=64x64:d=1", "-c:v", "mpeg4", "picture.mp4");
+        run("-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", "tone.m4a");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        for (String file : List.of("picture.mp4", "tone.m4a")) {
+            byte[] data = Files.readAllBytes(temp.resolve(file));
+            server.createContext("/" + file, exchange -> {
+                try (exchange) {
+                    exchange.sendResponseHeaders(200, data.length);
+                    exchange.getResponseBody().write(data);
+                }
+            });
+        }
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var video = new YouTubeExtractor(local("Youtube", "abcd_123-45", port), ffmpeg);
+            Path mp4 = video.extract(URI.create("https://youtu.be/abcd_123-45"), Files.createDirectory(temp.resolve("v")), Format.MP4);
+            var audio = new SoundCloudExtractor(local("Soundcloud", "123", port), ffmpeg);
+            Path dir = Files.createDirectory(temp.resolve("a"));
+            Path source = audio.extract(URI.create("https://soundcloud.com/test/tone"), dir, Format.MP3);
+            Path mp3 = new Mp3Encoder(ffmpeg).encode(source, dir);
+            for (Path media : List.of(mp4, mp3)) {
+                run("-i", media.toString(), "-map", "0:a:0", "-ar", "8000", "-f", "s16le", "-y", "samples.raw");
+                byte[] samples = Files.readAllBytes(temp.resolve("samples.raw"));
+                assertTrue(samples.length > 12000);
+                assertFalse(java.util.Arrays.equals(samples, new byte[samples.length]));
+            }
+            assertEquals("Local artist", Files.readString(dir.resolve("artist.txt")).strip());
+            assertEquals("Local title", Files.readString(dir.resolve("title.txt")).strip());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private YtDlpRunner local(String key, String id, int port) {
+        var real = YtDlpRunner.process(System.getProperty("test.ytdlp"));
+        return (dir, args, failure) -> {
+            Files.writeString(dir.resolve("fixture.json"), """
+                {"id":"%s","extractor":"%s","extractor_key":"%s","license":"cc0",
+                 "title":"Local title","artist":"Local artist","formats":[
+                 {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"a","acodec":"aac","vcodec":"none"},
+                 {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"v","acodec":"none","vcodec":"mpeg4"}]}
+                """.formatted(id, key, key, port, port));
+            var options = new ArrayList<>(args.subList(0, args.indexOf("--")));
+            options.addAll(List.of("--load-info-json", "fixture.json"));
+            real.run(dir, options, failure);
+        };
+    }
+}

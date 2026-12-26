@@ -150,6 +150,11 @@ val hostPlatform = when {
 }
 val testFfmpeg = if (hostPlatform == targetPlatform) ffmpeg else prepareFfmpeg(hostPlatform)
 tasks.named<Test>("test") {
+    if (hostPlatform == targetPlatform) {
+        dependsOn(prepareYtDlp)
+        inputs.files(prepareYtDlp)
+        systemProperty("test.ytdlp", layout.buildDirectory.file("yt-dlp/$targetPlatform/$assetName").get().asFile.absolutePath)
+    }
     inputs.file(testFfmpeg.flatMap { it.binary })
     systemProperty("gluttony.ffmpeg", testFfmpeg.get().binary.get().asFile.absolutePath)
 }
@@ -179,6 +184,13 @@ val distribution = tasks.register<Tar>("distribution") {
 }
 tasks.named("assemble") { dependsOn(distribution) }
 tasks.named<BootRun>("bootRun") {
+    if (providers.gradleProperty("localProxy").orNull == "true") {
+        for (scheme in listOf("https", "http")) {
+            systemProperty("$scheme.proxyHost", "127.0.0.1")
+            systemProperty("$scheme.proxyPort", "10808")
+        }
+        systemProperty("http.nonProxyHosts", "localhost|127.*|[::1]")
+    }
     dependsOn(prepareYtDlp, ffmpeg)
     systemProperty("gluttony.ffmpeg", ffmpeg.get().binary.get().asFile.absolutePath)
     systemProperty("gluttony.ytdlp", layout.buildDirectory.file("yt-dlp/$targetPlatform/$assetName").get().asFile.absolutePath)

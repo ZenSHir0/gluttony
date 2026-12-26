@@ -3,6 +3,7 @@ package com.gluttony.twitter;
 import com.gluttony.core.ExtractionException;
 import com.gluttony.core.Extractor.Result;
 import com.gluttony.core.Format;
+import com.gluttony.license.MediaLicense;
 import java.nio.file.Files;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -54,13 +55,11 @@ public record TwitterArchive(Transport transport) {
         if (items.isEmpty() && !automatic) throw new ExtractionException(NO_MEDIA);
         if (items.size() > 16) throw new ExtractionException(TOO_LARGE);
         List<Attachment> result = new ArrayList<>();
-        boolean licensed = tweet.path("text").asString("").lines().map(String::strip)
-                .anyMatch(line -> line.matches("(?i)(license: *)?(cc0( 1[.]0)?|public domain)"));
         for (var item : items) {
             Attachment file = parse(item);
             boolean gif = item.path("type").asString("").equals("gif")
                     || file.url().getPath().startsWith("/tweet_video/");
-            if (!file.photo() && !gif && !licensed) throw new ExtractionException(TRACK_NOT_ALLOWED);
+            if (!file.photo() && !gif) MediaLicense.requireForVideo(tweet.path("text").asString(""));
             result.add(file);
         }
         return result;

@@ -15,7 +15,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
+import com.gluttony.processing.Mp3Encoder;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -27,8 +27,8 @@ public final class TelegramBot implements AutoCloseable {
     private static final String HELP = """
             Пришли ссылку на публикацию отдельным сообщением.
             Для X отправлю текст поста и вложения. GIF придёт как MP4.
-            Для выбора формата напиши /mp3, /mp4, /zip или /json и ссылку через пробел.
-            Например, /zip и ссылка на фотопост TikTok.
+            Фото и видео из одного поста пришлю альбомом.
+            Для выбора формата YouTube поставь /mp3 или /mp4 перед ссылкой.
             /id — показать твой Telegram ID.""";
     private final Jobs jobs;
     private final long owner;
@@ -40,16 +40,16 @@ public final class TelegramBot implements AutoCloseable {
     @Autowired
     public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
                        @Value("${gluttony.telegram.tokenfile:}") String tokenFile,
-                       PublicDownloads downloads) throws IOException {
-        this(jobs, owner, connect(tokenFile), downloads);
+                       PublicDownloads downloads, Mp3Encoder encoder) throws IOException {
+        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads);
     }
 
-    private static TelegramApi connect(String file) throws IOException {
+    private static TelegramApi connect(String file, String ffmpeg) throws IOException {
         Path path = file.isBlank() ? Path.of(System.getenv().getOrDefault("CREDENTIALS_DIRECTORY", "/etc/gluttony"),
                 "telegram.token") : Path.of(file);
         String token = Files.readString(path).strip();
         if (!token.matches("[0-9]+:[A-Za-z0-9_-]+")) throw new IOException("Invalid Telegram token file");
-        return new TelegramApi(URI.create("https://api.telegram.org/bot" + token + "/"));
+        return new TelegramApi(URI.create("https://api.telegram.org/bot" + token + "/"), ffmpeg);
     }
 
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads) {
@@ -109,7 +109,11 @@ public final class TelegramBot implements AutoCloseable {
         try {
             String[] parts = text.split("\\s+", 2);
             Format format = parts.length == 2 && parts[0].startsWith("/")
-                    ? Format.valueOf(parts[0].substring(1).toUpperCase(Locale.ROOT)) : null;
+                    ? switch (parts[0]) {
+                        case "/mp3" -> Format.MP3;
+                        case "/mp4" -> Format.MP4;
+                        default -> throw new IllegalArgumentException();
+                    } : null;
             URI url = URI.create(format == null ? text : parts[1]);
             UUID job = jobs.submit(url, format).id();
             threads.submit(() -> deliver(job));
@@ -133,7 +137,7 @@ public final class TelegramBot implements AutoCloseable {
                     case FAILED -> {
                         api.text(owner, switch (status.error()) {
                             case "TRACK_NOT_ALLOWED" -> "Нет отметки CC0 или Public Domain для загрузки со звуком.";
-                            case "VIDEO_ONLY_UNAVAILABLE" -> "Не удалось получить отдельный видеопоток MP4 без звука.";
+                            case "AUDIO_MISSING" -> "Не удалось прочитать аудиодорожку. Видео без звука не отправлено.";
                             case "REGION_BLOCKED" -> "Публикация недоступна в регионе сервера.";
                             case "NO_MEDIA" -> "В публикации нет доступных вложений этого типа.";
                             case "LOOKUP_FAILED" -> "Не удалось получить данные публикации. Проверь ссылку и доступность поста.";
@@ -147,6 +151,10 @@ public final class TelegramBot implements AutoCloseable {
                         jobs.withFile(job, path -> {
                             if (status.format() == Format.TXT) {
                                 api.postText(owner, Files.readString(path));
+                            } else if (status.format() == Format.ZIP) {
+                                api.album(owner, path);
+                            } else if (status.format() != Format.MP3 && status.format() != Format.MP4) {
+                                throw new IOException("Unexpected Telegram format");
                             } else if (Files.size(path) > 50_000_000L) {
                                 sendLink(job, Files.size(path));
                             } else {
@@ -168,7 +176,7 @@ public final class TelegramBot implements AutoCloseable {
             LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + job);
             if (!threads.isShutdown()) {
                 try {
-                    api.text(owner, "Не удалось отправить результат " + job + ". Проверь задачу через API.");
+                    api.text(owner, "Не удалось отправить все вложения. Попробуй позже.");
                 } catch (IOException ignored) {
                     // The Telegram API may still be unavailable.
                 }

@@ -49,8 +49,24 @@ class TelegramBotTest {
         Extractor fixture = new Extractor() {
             public boolean supports(URI url) { return url.getHost().equals("fixture.test"); }
             public Format defaultFormat() { return Format.ZIP; }
+            public Format defaultFormat(URI url) { return url.getPath().equals("/big") ? Format.MP4 : Format.ZIP; }
+            public boolean accepts(Format format) { return format == Format.MP4 || format == Format.ZIP; }
             public Path extract(URI url, Path dir, Format format) throws IOException {
-                Path file = Files.writeString(dir.resolve("result.zip"), "test-content");
+                Path file = dir.resolve("result." + format.extension());
+                if (format == Format.ZIP) {
+                    int count = switch (url.getPath()) {
+                        case "/one" -> 1;
+                        case "/many" -> 11;
+                        default -> 2;
+                    };
+                    try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(file))) {
+                        for (int i = 1; i <= count; i++) {
+                            zip.putNextEntry(new java.util.zip.ZipEntry(i + (i == 2 ? "-video.mp4" : "-photo.jpg")));
+                            zip.write(("content-" + i + "!").getBytes());
+                            zip.closeEntry();
+                        }
+                    }
+                }
                 if (url.getPath().equals("/big")) {
                     try (var out = new java.io.RandomAccessFile(file.toFile(), "rw")) {
                         out.setLength(50_000_001);
@@ -83,7 +99,7 @@ class TelegramBotTest {
     }
 
     private TelegramApi api() {
-        return new TelegramApi(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/botTEST/"));
+        return new TelegramApi(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/botTEST/"), System.getProperty("gluttony.ffmpeg"));
     }
 
     private JsonNode message(long id, String type, String text) {
@@ -104,7 +120,7 @@ class TelegramBotTest {
             bot.handle(message(42, "group", "/start"));
             assertTrue(requests.isEmpty());
             bot.handle(message(42, "private", "/start"));
-            assertTrue(requests.remove().contains("/zip"));
+            assertFalse(requests.remove().contains("/zip"));
         }
     }
 
@@ -124,15 +140,64 @@ class TelegramBotTest {
     }
 
     @Test
-    void deliversZipAndKeepsLargeFileLocal() throws Exception {
+    void deliversMixedAlbumAndLinksLargeVideo() throws Exception {
         try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, "https://ruccola.site"))) {
-            bot.handle(message(42, "private", "/zip https://fixture.test/post"));
+            bot.handle(message(42, "private", "https://fixture.test/post"));
             String sent = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
-            assertTrue(sent.contains("sendDocument") && sent.contains("application/zip") && sent.contains("test-content"));
+            assertTrue(sent.contains("sendMediaGroup") && sent.contains("attach://item0") && sent.contains("attach://item1"));
+            assertTrue(sent.contains("image/jpeg") && sent.contains("video/mp4"));
+            assertTrue(sent.contains("content-1!") && sent.indexOf("content-1!") < sent.indexOf("content-2!"));
+            assertFalse(sent.contains("sendDocument") || sent.contains("application/zip"));
             bot.handle(message(42, "private", "https://fixture.test/big"));
             String big = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
             assertTrue(big.contains("https://ruccola.site/d/") && big.contains("inline_keyboard"));
             assertFalse(big.contains("sendDocument"));
+        }
+    }
+
+    @Test
+    void sendsSinglePhotoAndSplitsElevenItems() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            bot.handle(message(42, "private", "https://fixture.test/one"));
+            String one = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
+            assertTrue(one.contains("sendPhoto") && one.contains("image/jpeg"));
+            bot.handle(message(42, "private", "https://fixture.test/many"));
+            var batches = new java.util.ArrayList<String>();
+            for (int i = 0; i < 3; i++) {
+                String request = requests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(request);
+                if (request.contains("sendMediaGroup")) batches.add(request);
+            }
+            assertEquals(2, batches.size());
+            assertEquals(9, batches.getFirst().split("attach://").length - 1);
+            assertEquals(2, batches.getLast().split("attach://").length - 1);
+            assertTrue(batches.getLast().contains("content-11!"));
+            for (String command : List.of("/zip", "/json")) {
+                bot.handle(message(42, "private", command + " https://fixture.test/post"));
+                assertTrue(requests.remove().contains("не поддерживается"));
+            }
+        }
+    }
+
+    @Test
+    void convertsWebpAndCleansUpAfterFailedSend(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        String ffmpeg = System.getProperty("gluttony.ffmpeg");
+        Path source = dir.resolve("photo.webp");
+        assertEquals(0, new ProcessBuilder(ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=s=64x64", "-frames:v", "1", source.toString()).inheritIO().start().waitFor());
+        Path archive = dir.resolve("attachments.zip");
+        try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(archive))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("01-photo.webp"));
+            Files.copy(source, zip);
+        }
+        var error = assertThrows(IOException.class, () -> TelegramAlbum.deliver(archive, ffmpeg, files -> {
+            assertNotNull(javax.imageio.ImageIO.read(files.getFirst().toFile()));
+            assertTrue(files.getFirst().toString().endsWith(".jpg"));
+            throw new IOException("send failed");
+        }));
+        assertEquals("send failed", error.getMessage());
+        try (var paths = Files.list(dir)) {
+            assertEquals(2, paths.count());
         }
     }
 
@@ -163,8 +228,13 @@ class TelegramBotTest {
             String poll = requests.remove();
             assertTrue(poll.contains("getUpdates") && poll.contains("\"offset\":123"));
             var file = Files.writeString(storage.create(java.util.UUID.randomUUID()).resolve("test"), "media");
+            Files.writeString(file.resolveSibling("artist.txt"), "Исполнитель");
+            Files.writeString(file.resolveSibling("title.txt"), "Название");
             api.upload(42, file, Format.MP3);
-            assertTrue(requests.remove().contains("sendAudio"));
+            String sent = requests.remove();
+            assertTrue(sent.contains("sendAudio") && sent.contains("audio/mpeg"));
+            assertTrue(sent.contains("name=\"performer\"\r\n\r\nИсполнитель\r\n"));
+            assertTrue(sent.contains("name=\"title\"\r\n\r\nНазвание\r\n"));
             api.upload(42, file, Format.MP4);
             assertTrue(requests.remove().contains("sendVideo"));
         }
