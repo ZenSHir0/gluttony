@@ -23,7 +23,7 @@ fi
 revision=$(git rev-parse HEAD)
 echo "Building $revision"
 ./gradlew --no-daemon --max-workers=1 --no-parallel \
-    '-Dorg.gradle.jvmargs=-Xmx320m -XX:MaxMetaspaceSize=224m -XX:ActiveProcessorCount=1' \
+    '-Dorg.gradle.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=224m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC' \
     :rest-api:distribution -PtargetPlatform=linux-x64
 [[ "$(git rev-parse HEAD)" == "$revision" ]] || { echo "Checkout changed during build"; exit 1; }
 

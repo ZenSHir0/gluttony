@@ -71,8 +71,9 @@ val prepareYtDlp = tasks.register<Sync>("prepareYtDlp") {
     rename { filename }
     filePermissions { unix("755") }
     eachFile {
-        val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-            .joinToString("") { "%02x".format(it) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(file.inputStream(), digest).use { it.copyTo(OutputStream.nullOutputStream()) }
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
         check(hash == checksum) { "Invalid SHA-256 for $filename" }
     }
 }
