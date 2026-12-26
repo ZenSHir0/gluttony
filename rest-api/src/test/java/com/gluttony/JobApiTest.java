@@ -34,7 +34,7 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "gluttony.publicorigin=https://ruccola.site")
+        properties = {"gluttony.publicorigin=https://ruccola.site", "gluttony.ytdlp=missing-yt-dlp-test"})
 class JobApiTest {
     @TestConfiguration
     static class Fixture {
@@ -174,6 +174,7 @@ class JobApiTest {
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertEquals(200, response.statusCode());
             assertEquals("UP", new ObjectMapper().readTree(response.body()).get("status").asString());
+            assertEquals("FAILED", new ObjectMapper().readTree(response.body()).get("ytDlpStartup").asString());
         }
     }
     @Autowired SoundCloudExtractor extractor;

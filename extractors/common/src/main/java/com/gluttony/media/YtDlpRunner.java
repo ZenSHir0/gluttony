@@ -23,7 +23,12 @@ public interface YtDlpRunner {
             } else {
                 builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             }
-            Process process = builder.start();
+            Process process;
+            try {
+                process = builder.start();
+            } catch (IOException e) {
+                throw new ExtractionException(failure, e);
+            }
             try {
                 if (!process.waitFor(failure == Reason.LOOKUP_FAILED ? 45 : 300, TimeUnit.SECONDS)) {
                     throw new ExtractionException(Reason.TIMEOUT);

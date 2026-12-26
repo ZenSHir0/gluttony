@@ -9,7 +9,9 @@ DynamicUser=yes
 WorkingDirectory=/opt/gluttony
 CacheDirectory=gluttony
 CacheDirectoryMode=0700
-Environment=TMPDIR=/var/cache/gluttony
+Environment=HOME=/var/cache/gluttony
+Environment=XDG_CACHE_HOME=/var/cache/gluttony
+Environment=TMPDIR=/tmp
 Environment=GLUTTONY_PUBLICORIGIN=https://ruccola.site
 ExecStart=/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx256m -Djava.io.tmpdir=/var/cache/gluttony -jar /opt/gluttony/gluttony.jar
 MemoryHigh=640M

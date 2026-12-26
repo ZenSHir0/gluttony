@@ -38,7 +38,7 @@ public class GluttonyApplication {
         var home = new ApplicationHome(GluttonyApplication.class);
         var tool = BundledTool.resolve(home.getDir().toPath(), "yt-dlp", configured);
         if (!configured.isBlank() || (home.getSource() != null && home.getSource().isFile())) {
-            tool.verify("--ignore-config", "--version");
+            return tool.checkYtDlp();
         }
         return tool;
     }

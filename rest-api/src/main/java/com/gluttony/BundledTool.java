@@ -5,7 +5,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
-record BundledTool(Path executable) {
+record BundledTool(Path executable, String startupCheck) {
+    BundledTool(Path executable) {
+        this(executable, "SKIPPED");
+    }
+
+    BundledTool checkYtDlp() throws InterruptedException {
+        try {
+            verify("--ignore-config", "--version");
+            return new BundledTool(executable, "OK");
+        } catch (IOException e) {
+            System.getLogger(BundledTool.class.getName()).log(System.Logger.Level.WARNING,
+                    "yt-dlp startup check failed, API will stay available: " + e.getMessage());
+            return new BundledTool(executable, "FAILED");
+        }
+    }
+
     static BundledTool resolve(Path home, String tool, String configured) {
         String name = System.getProperty("os.name").startsWith("Windows") ? tool + ".exe" : tool;
         Path path = configured.isBlank() ? home.resolve("bin").resolve(name) : Path.of(configured);
@@ -18,16 +33,29 @@ record BundledTool(Path executable) {
         }
         var builder = new ProcessBuilder(executable.toString());
         builder.command().addAll(java.util.List.of(arguments));
-        Process process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        Path log = Files.createTempFile("gluttony-version-", ".log");
         try {
-            if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
-                throw new IOException("Failed to run " + executable);
+            Process process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    throw new IOException(executable + " timed out after 30 seconds");
+                }
+                try (var reader = Files.newInputStream(log)) {
+                    String output = new String(reader.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8).strip();
+                    if (process.exitValue() != 0) {
+                        throw new IOException(executable + " exited with code " + process.exitValue() + ": " + output);
+                    }
+                    System.getLogger(BundledTool.class.getName()).log(System.Logger.Level.INFO,
+                            output.lines().findFirst().orElse("OK") + " (" + executable + ")");
+                }
+            } finally {
+                if (process.isAlive()) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly().waitFor();
+                }
             }
-            String version = process.inputReader().readLine();
-            System.getLogger(BundledTool.class.getName()).log(System.Logger.Level.INFO,
-                    version + " (" + executable + ")");
         } finally {
-            if (process.isAlive()) process.destroyForcibly().waitFor();
+            Files.deleteIfExists(log);
         }
     }
 }

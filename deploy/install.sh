@@ -60,8 +60,11 @@ for attempt in {1..45}; do
     sleep 1
 done
 curl -fsS --max-time 3 http://127.0.0.1:8080/health | grep -q '"UP"' || {
-    echo "Gluttony failed to start. Check journalctl -u gluttony"; exit 1;
+    echo "Gluttony failed to start. Check sudo journalctl -u gluttony -b -n 400 --no-pager"; exit 1;
 }
+if curl -fsS --max-time 3 http://127.0.0.1:8080/health | grep -q '"FAILED"'; then
+    echo "WARNING: API started but yt-dlp failed. See sudo journalctl -u gluttony -b --no-pager -g 'yt-dlp startup'"
+fi
 restore_nginx() {
     cp -a "$backup/ruccola" "$site"
     if [[ -f "$backup/downloads.conf" ]]; then
