@@ -3,12 +3,24 @@ package com.gluttony.youtube;
 import com.gluttony.media.MediaExtractor;
 import com.gluttony.media.YtDlpRunner;
 import com.gluttony.core.Format;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.net.URI;
 import java.util.Locale;
 
 public final class YouTubeExtractor extends MediaExtractor {
     public YouTubeExtractor(YtDlpRunner runner, String ffmpeg) {
         super(runner, ffmpeg, "Youtube", "[A-Za-z0-9_-]{11}");
+    }
+
+    @Override
+    public Result fetch(URI url, Path dir, Format format) throws IOException, InterruptedException {
+        return downloadMedia(url, dir, format, true);
+    }
+
+    @Override
+    public Path extract(URI url, Path dir, Format format) throws IOException, InterruptedException {
+        return fetch(url, dir, format).file();
     }
 
     @Override

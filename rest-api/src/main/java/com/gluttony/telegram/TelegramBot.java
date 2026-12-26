@@ -26,6 +26,7 @@ public final class TelegramBot implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(TelegramBot.class.getName());
     private static final String HELP = """
             Пришли ссылку на публикацию отдельным сообщением.
+            Для X отправлю текст поста и вложения. GIF придёт как MP4.
             Для выбора формата напиши /mp3, /mp4, /zip или /json и ссылку через пробел.
             Например, /zip и ссылка на фотопост TikTok.
             /id — показать твой Telegram ID.""";
@@ -130,12 +131,23 @@ public final class TelegramBot implements AutoCloseable {
                 switch (status.state()) {
                     case QUEUED, RUNNING -> Thread.sleep(1000);
                     case FAILED -> {
-                        api.text(owner, "Задача " + job + " завершилась с ошибкой " + status.error());
+                        api.text(owner, switch (status.error()) {
+                            case "TRACK_NOT_ALLOWED" -> "Нет отметки CC0 или Public Domain для загрузки со звуком.";
+                            case "VIDEO_ONLY_UNAVAILABLE" -> "Не удалось получить отдельный видеопоток MP4 без звука.";
+                            case "REGION_BLOCKED" -> "Публикация недоступна в регионе сервера.";
+                            case "NO_MEDIA" -> "В публикации нет доступных вложений этого типа.";
+                            case "LOOKUP_FAILED" -> "Не удалось получить данные публикации. Проверь ссылку и доступность поста.";
+                            default -> "Задача " + job + " завершилась с ошибкой " + status.error();
+                        });
                         return;
                     }
                     case READY -> {
+                        String message = jobs.message(job);
+                        if (message != null && !message.isBlank()) api.postText(owner, message);
                         jobs.withFile(job, path -> {
-                            if (Files.size(path) > 50_000_000L) {
+                            if (status.format() == Format.TXT) {
+                                api.postText(owner, Files.readString(path));
+                            } else if (Files.size(path) > 50_000_000L) {
                                 sendLink(job, Files.size(path));
                             } else {
                                 try {

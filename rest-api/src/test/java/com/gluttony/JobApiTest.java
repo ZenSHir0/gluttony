@@ -101,6 +101,13 @@ class JobApiTest {
         @Primary
         TwitterArchive.Transport attachments() {
             return uri -> switch (uri.toString()) {
+                case "https://api.fxtwitter.com/status/123" -> new ByteArrayInputStream("""
+                        {"tweet":{"id":"123","author":{"screen_name":"test"},"text":"Привет"}}
+                        """.getBytes());
+                case "https://api.fxtwitter.com/status/789" -> new ByteArrayInputStream("""
+                        {"tweet":{"id":"789","text":"wow","media":{"videos":[
+                          {"type":"gif","url":"https://video.twimg.com/B.mp4"}]}}}
+                        """.getBytes());
                 case "https://api.fxtwitter.com/status/456" -> new ByteArrayInputStream("""
                         {"tweet":{"id":"456","text":"CC0","media":{"all":[
                           {"type":"photo","url":"https://pbs.twimg.com/media/A.jpg"},
@@ -135,6 +142,7 @@ class JobApiTest {
                     assertTrue(args.contains("--simulate"));
                     String license = switch (URI.create(args.getLast()).getPath()) {
                         case "/blocked" -> "all-rights-reserved";
+                        case "/shorts/abcd_123-45", "/@demo/video/321" -> "NA";
                         case "/public" -> "Public Domain";
                         default -> "cc0";
                     };
@@ -153,6 +161,10 @@ class JobApiTest {
                 Path wav = dir.resolve(args.get(args.indexOf("--output") + 1));
                 if (wav.toString().endsWith(".mp4")) {
                     assertTrue(args.get(args.indexOf("--format") + 1).contains("ext=mp4"));
+                    if (args.getLast().contains("/shorts/") || args.getLast().endsWith("/321")) {
+                        assertEquals("bestvideo[ext=mp4][acodec=none]", args.get(args.indexOf("--format") + 1));
+                        assertEquals(ExtractionException.Reason.VIDEO_ONLY_UNAVAILABLE, phase);
+                    }
                     int code = new ProcessBuilder(encoder.executable(), "-v", "error", "-f", "lavfi", "-i",
                             "color=s=32x32:d=0.1", "-c:v", "mpeg4", wav.toString()).inheritIO().start().waitFor();
                     if (code != 0) throw new IOException("Video fixture failed");
@@ -213,7 +225,9 @@ class JobApiTest {
             "on.soundcloud.com/example,,MP3", "on.soundcloud.com/public,,MP3", "on.soundcloud.com/blocked,,MP3",
             "youtu.be/abcd_123-45,mp3,MP3", "www.youtube.com/watch?v=abcd_123-45,mp4,MP4",
             "www.youtube.com/shorts/abcd_123-45,,MP4", "www.tiktok.com/@demo/video/123,,MP4",
-            "vm.tiktok.com/xyz/,MP4,MP4", "x.com/test/status/123,,JSON", "twitter.com/test/status/123,mp4,MP4",
+            "vm.tiktok.com/xyz/,MP4,MP4", "www.tiktok.com/@demo/video/321,,MP4",
+            "x.com/test/status/123,json,JSON", "twitter.com/test/status/456,mp4,MP4",
+            "x.com/test/status/123,,TXT", "twitter.com/test/status/789,,MP4", "x.com/test/status/789,mp4,MP4",
             "vm.tiktok.com/test,mp3,INVALID", "youtu.be/abcd_123-45,json,INVALID",
             "youtube.com.example.org/watch?v=abcd_123-45,mp4,INVALID", "x.com/test/status/123,mp3,INVALID"
     })
@@ -231,7 +245,8 @@ class JobApiTest {
             }
             assertEquals(202, created.statusCode(), created.body());
             var mapper = new ObjectMapper();
-            if (requested == null && (link.startsWith("vm.") || link.startsWith("vt.") || link.contains("/t/"))) {
+            if (requested == null && (link.startsWith("vm.") || link.startsWith("vt.") || link.contains("/t/")
+                    || link.contains("/status/"))) {
                 assertTrue(mapper.readTree(created.body()).get("format").isNull());
             } else {
                 assertEquals(expected, mapper.readTree(created.body()).get("format").asString());
@@ -291,6 +306,7 @@ class JobApiTest {
                 case MP3 -> assertTrue(file.body().length > 100);
                 case MP4 -> assertEquals("ftyp", new String(file.body(), 4, 4));
                 case JSON -> assertEquals("test", mapper.readTree(file.body()).get("author_name").asString());
+                case TXT -> assertEquals("@test\nПривет", new String(file.body(), java.nio.charset.StandardCharsets.UTF_8));
                 case ZIP -> {
                     try (var zip = new ZipInputStream(new ByteArrayInputStream(file.body()))) {
                         var names = link.contains("tiktok.com") ? java.util.List.of("01-photo.jpg", "02-photo.webp")

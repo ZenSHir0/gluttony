@@ -27,7 +27,9 @@ public final class Jobs implements AutoCloseable {
             this(id, state, format, null);
         }
     }
-    private record Entry(Status status, Path file, Instant expires) {}
+    private record Entry(Status status, Path file, Instant expires, String message) {
+        Entry(Status status, Path file, Instant expires) { this(status, file, expires, null); }
+    }
     public record Link(String token, Instant expiresAt) {}
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentMap<String, UUID> tokens = new ConcurrentHashMap<>();
@@ -71,7 +73,7 @@ public final class Jobs implements AutoCloseable {
             var source = extractor.fetch(url, dir, format);
             format = source.format();
             Path result = format == Format.MP3 ? encoder.encode(source.file(), dir) : source.file();
-            entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl)));
+            entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.message()));
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Job " + id + " failed", e);
@@ -89,6 +91,8 @@ public final class Jobs implements AutoCloseable {
     public Status status(UUID id) {
         return find(id).status;
     }
+
+    public String message(UUID id) { return find(id).message; }
 
     public Link link(UUID id) {
         Entry entry = find(id);

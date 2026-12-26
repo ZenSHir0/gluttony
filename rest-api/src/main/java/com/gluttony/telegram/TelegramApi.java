@@ -33,6 +33,20 @@ final class TelegramApi implements AutoCloseable {
         request("sendMessage", Map.of("chat_id", chat, "text", text));
     }
 
+    void postText(long chat, String text) throws IOException {
+        int start = 0;
+        while (start < text.length()) {
+            int end = Math.min(start + 4000, text.length());
+            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            String chunk = text.substring(start, end);
+            if (!chunk.isBlank()) {
+                request("sendMessage", Map.of("chat_id", chat, "text", chunk,
+                        "link_preview_options", Map.of("is_disabled", true)));
+            }
+            start = end;
+        }
+    }
+
     void downloadButton(long chat, String text, String url) throws IOException {
         var button = Map.of("text", "Скачать", "url", url);
         request("sendMessage", Map.of("chat_id", chat, "text", text,

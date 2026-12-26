@@ -1,6 +1,9 @@
 package com.gluttony.twitter;
 
 import com.gluttony.core.ExtractionException;
+import com.gluttony.core.Extractor.Result;
+import com.gluttony.core.Format;
+import java.nio.file.Files;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,7 +27,7 @@ public record TwitterArchive(Transport transport) {
         return MediaFiles.http()::open;
     }
 
-    private List<Attachment> attachments(String id) throws IOException {
+    private JsonNode lookup(String id) throws IOException {
         JsonNode tweet;
         try (var stream = transport.open(URI.create("https://api.fxtwitter.com/status/" + id))) {
             byte[] data = stream.readNBytes(METADATA_LIMIT + 1);
@@ -36,6 +39,10 @@ public record TwitterArchive(Transport transport) {
             throw new ExtractionException(e instanceof SocketTimeoutException ? TIMEOUT : LOOKUP_FAILED, e);
         }
         if (!id.equals(tweet.path("id").asString(""))) throw new ExtractionException(LOOKUP_FAILED);
+        return tweet;
+    }
+
+    private List<Attachment> attachments(JsonNode tweet, boolean automatic) throws IOException {
         JsonNode media = tweet.path("media");
         List<JsonNode> items = new ArrayList<>();
         if (media.path("all").isArray() && !media.path("all").isEmpty()) {
@@ -44,13 +51,17 @@ public record TwitterArchive(Transport transport) {
             media.path("photos").forEach(items::add);
             media.path("videos").forEach(items::add);
         }
-        if (items.isEmpty()) throw new ExtractionException(NO_MEDIA);
+        if (items.isEmpty() && !automatic) throw new ExtractionException(NO_MEDIA);
         if (items.size() > 16) throw new ExtractionException(TOO_LARGE);
         List<Attachment> result = new ArrayList<>();
-        for (var item : items) result.add(parse(item));
-        if (result.stream().anyMatch(item -> !item.photo()) && tweet.path("text").asString("").lines()
-                .map(String::strip).noneMatch(line -> line.matches("(?i)(license: *)?(cc0( 1[.]0)?|public domain)"))) {
-            throw new ExtractionException(TRACK_NOT_ALLOWED);
+        boolean licensed = tweet.path("text").asString("").lines().map(String::strip)
+                .anyMatch(line -> line.matches("(?i)(license: *)?(cc0( 1[.]0)?|public domain)"));
+        for (var item : items) {
+            Attachment file = parse(item);
+            boolean gif = item.path("type").asString("").equals("gif")
+                    || file.url().getPath().startsWith("/tweet_video/");
+            if (!file.photo() && !gif && !licensed) throw new ExtractionException(TRACK_NOT_ALLOWED);
+            result.add(file);
         }
         return result;
     }
@@ -76,6 +87,28 @@ public record TwitterArchive(Transport transport) {
     }
 
     public Path download(String id, Path dir) throws IOException, InterruptedException {
-        return new MediaFiles(transport).download(attachments(id), dir, false);
+        return new MediaFiles(transport).download(attachments(lookup(id), false), dir, false);
+    }
+
+    Result post(String id, Path dir, boolean videoOnly) throws IOException, InterruptedException {
+        JsonNode tweet = lookup(id);
+        String text = tweet.path("text").asString("").strip();
+        String author = tweet.path("author").path("screen_name").asString("");
+        if (!author.isBlank() && !text.isBlank()) text = "@" + author + "\n" + text;
+        try {
+            List<Attachment> items = attachments(tweet, true);
+            if (videoOnly) items = items.stream().filter(a -> !a.photo()).limit(1).toList();
+            if (!items.isEmpty()) {
+                boolean singleVideo = items.size() == 1 && !items.getFirst().photo();
+                Path file = new MediaFiles(transport).download(items, dir, singleVideo);
+                return new Result(file, singleVideo ? Format.MP4 : Format.ZIP, videoOnly ? null : text);
+            }
+        } catch (ExtractionException e) {
+            if (videoOnly || text.isBlank()) throw e;
+            text += e.reason() == TRACK_NOT_ALLOWED ? "\n\nВидео без отметки CC0 или Public Domain."
+                    : "\n\nВложения не удалось загрузить.";
+        }
+        if (videoOnly || text.isBlank()) throw new ExtractionException(NO_MEDIA);
+        return new Result(Files.writeString(dir.resolve("post.txt"), text), Format.TXT);
     }
 }

@@ -55,7 +55,7 @@ public final class TikTokExtractor extends MediaExtractor {
     public Result fetch(URI url, Path dir, Format format) throws IOException, InterruptedException {
         if (!supports(url) || (format != null && !accepts(url, format))) throw new IllegalArgumentException();
         boolean shortLink = defaultFormat(url) == null;
-        if (shortLink && format == Format.MP4) return new Result(super.extract(url, dir, format), format);
+        if (shortLink && format == Format.MP4) return downloadMedia(url, dir, format, true);
         for (int hop = 0; defaultFormat(url) == null; hop++) {
             if (hop >= 4) throw new ExtractionException(LOOKUP_FAILED);
             url = photos.expand(url);
@@ -74,6 +74,6 @@ public final class TikTokExtractor extends MediaExtractor {
             if (!images.isEmpty()) return new Result(photos.archive(images, dir), Format.ZIP);
             if (format == Format.ZIP || defaultFormat(url) == Format.ZIP) throw new ExtractionException(NO_MEDIA);
         }
-        return new Result(super.extract(url, dir, Format.MP4), Format.MP4);
+        return downloadMedia(url, dir, Format.MP4, true);
     }
 }

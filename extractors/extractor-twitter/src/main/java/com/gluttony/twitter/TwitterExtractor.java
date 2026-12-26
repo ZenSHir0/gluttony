@@ -24,7 +24,7 @@ public final class TwitterExtractor extends MediaExtractor {
     }
 
     @Override
-    public Format defaultFormat() { return Format.JSON; }
+    public Format defaultFormat() { return null; }
 
     @Override
     public boolean accepts(Format format) {
@@ -38,13 +38,31 @@ public final class TwitterExtractor extends MediaExtractor {
     }
 
     @Override
-    public Path extract(URI url, Path dir, Format format) throws IOException, InterruptedException {
+    public Result fetch(URI url, Path dir, Format format) throws IOException, InterruptedException {
         if (!supports(url)) throw new IllegalArgumentException("Invalid post");
+        if (format == null || format == Format.MP4) {
+            String id = url.getRawPath().split("/status/")[1].split("/")[0];
+            try {
+                return archive.post(id, dir, format == Format.MP4);
+            } catch (ExtractionException e) {
+                if (format != Format.MP4 || e.reason() != ExtractionException.Reason.LOOKUP_FAILED) throw e;
+                return new Result(super.extract(url, dir, format), format);
+            }
+        }
+        if (!accepts(format)) throw new IllegalArgumentException("Invalid format");
+        return new Result(export(url, dir, format), format);
+    }
+
+    @Override
+    public Path extract(URI url, Path dir, Format format) throws IOException, InterruptedException {
+        return fetch(url, dir, format).file();
+    }
+
+    private Path export(URI url, Path dir, Format format) throws IOException, InterruptedException {
         if (format == Format.ZIP) {
             String id = url.getRawPath().split("/status/")[1].split("/")[0];
             return archive.download(id, dir);
         }
-        if (format != Format.JSON) return super.extract(url, dir, format);
         String path = url.getRawPath().replaceFirst("/(photo|video)/[0-9]+/?$", "");
         URI endpoint = URI.create("https://publish.x.com/oembed?omit_script=true&url=" +
                 URLEncoder.encode("https://twitter.com" + path, StandardCharsets.UTF_8));

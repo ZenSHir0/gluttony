@@ -14,7 +14,9 @@ public interface Extractor {
 
     default boolean accepts(URI url, Format format) { return accepts(format); }
 
-    record Result(Path file, Format format) {}
+    record Result(Path file, Format format, String message) {
+        public Result(Path file, Format format) { this(file, format, null); }
+    }
 
     default Result fetch(URI url, Path dir, Format format) throws IOException, InterruptedException {
         return new Result(extract(url, dir, format), format);

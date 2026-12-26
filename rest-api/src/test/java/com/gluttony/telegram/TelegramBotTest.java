@@ -7,6 +7,8 @@ import com.gluttony.core.Format;
 import com.gluttony.jobs.Jobs;
 import com.gluttony.processing.Mp3Encoder;
 import com.gluttony.storage.TempStorage;
+import com.gluttony.twitter.TwitterArchive;
+import com.gluttony.twitter.TwitterExtractor;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.*;
 import tools.jackson.databind.JsonNode;
@@ -57,7 +59,19 @@ class TelegramBotTest {
                 return file;
             }
         };
-        jobs = new Jobs(new ExtractorRegistry(List.of(fixture)), new Mp3Encoder("unused"),
+        TwitterArchive archive = new TwitterArchive(uri -> new java.io.ByteArrayInputStream(switch (uri.getPath()) {
+            case "/status/1" -> """
+                    {"tweet":{"id":"1","text":"Привет из X"}}
+                    """.getBytes();
+            case "/status/2" -> """
+                    {"tweet":{"id":"2","text":"Моя GIF","media":{"all":[
+                     {"type":"video","url":"https://video.twimg.com/tweet_video/demo.mp4"}]}}}
+                    """.getBytes();
+            case "/tweet_video/demo.mp4" -> "0000ftypisom".getBytes();
+            default -> throw new IOException("Unexpected path");
+        }));
+        var twitter = new TwitterExtractor((dir, args, phase) -> fail(), "unused", (url, file) -> fail(), archive);
+        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter)), new Mp3Encoder("unused"),
                 storage, 1, Duration.ofMinutes(5));
     }
 
@@ -91,6 +105,21 @@ class TelegramBotTest {
             assertTrue(requests.isEmpty());
             bot.handle(message(42, "private", "/start"));
             assertTrue(requests.remove().contains("/zip"));
+        }
+    }
+
+    @Test
+    void twitterPostUsesChatTextAndGifUsesVideo() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            bot.handle(message(42, "private", "https://x.com/test/status/1"));
+            String post = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
+            assertTrue(post.contains("Привет из X"));
+            assertFalse(post.contains("sendDocument"));
+            bot.handle(message(42, "private", "https://twitter.com/test/status/2"));
+            String gif = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS)
+                    + requests.poll(5, TimeUnit.SECONDS);
+            assertTrue(gif.contains("sendVideo") && gif.contains("ftypisom") && gif.contains("Моя GIF"));
+            assertFalse(gif.contains("sendDocument"));
         }
     }
 
