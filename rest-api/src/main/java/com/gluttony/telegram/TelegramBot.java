@@ -29,9 +29,7 @@ public final class TelegramBot implements AutoCloseable {
             Для X покажу автора, текст и ссылку на пост. GIF придёт как MP4.
             Фото и видео из одного поста пришлю альбомом.
             Для выбора формата YouTube поставь /mp3 или /mp4 перед ссылкой.
-            /vk_login — подключить VK ID. /vk_music и /vk_playlists — проверить библиотеку.\n            /vk_status — статус. /vk_logout — выйти.
             /id — показать твой Telegram ID.""";
-    private final VkLogin vk;
     private final Jobs jobs;
     private final long owner;
     private final TelegramApi api;
@@ -42,8 +40,8 @@ public final class TelegramBot implements AutoCloseable {
     @Autowired
     public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
                        @Value("${gluttony.telegram.tokenfile:}") String tokenFile,
-                       PublicDownloads downloads, Mp3Encoder encoder, VkLogin vk) throws IOException {
-        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads, vk);
+                       PublicDownloads downloads, Mp3Encoder encoder) throws IOException {
+        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads);
     }
 
     private static TelegramApi connect(String file, String ffmpeg) throws IOException {
@@ -55,11 +53,6 @@ public final class TelegramBot implements AutoCloseable {
     }
 
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads) {
-        this(jobs, owner, api, downloads, new VkLogin("", ""));
-    }
-
-    TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, VkLogin vk) {
-        this.vk = vk;
         this.jobs = jobs;
         this.owner = owner;
         this.api = api;
@@ -106,20 +99,6 @@ public final class TelegramBot implements AutoCloseable {
         if (owner <= 0) return;
         if (text.isEmpty() || text.equals("/start") || text.equals("/help")) {
             api.text(id, HELP);
-            return;
-        }
-        if (text.startsWith("/vk_")) {
-            try {
-                if (text.equals("/vk_login")) {
-                    String url = vk.begin();
-                    if (url == null) api.text(id, "Укажи GLUTTONY_VK_APPID в /etc/gluttony/gluttony.env и перезапусти службу.");
-                    else api.loginQr(id, url);
-                } else {
-                    api.text(id, vk.command(text));
-                }
-            } catch (IOException | RuntimeException e) {
-                api.text(id, "Не удалось выполнить запрос VK. Если вход прервался, начни с /vk_login.");
-            }
             return;
         }
         if (!slots.tryAcquire()) {

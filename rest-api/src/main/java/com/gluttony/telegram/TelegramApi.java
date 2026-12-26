@@ -38,31 +38,6 @@ final class TelegramApi implements AutoCloseable {
         request("sendMessage", Map.of("chat_id", chat, "text", text));
     }
 
-    void loginQr(long chat, String url) throws IOException {
-        com.google.zxing.common.BitMatrix matrix;
-        try {
-            matrix = new com.google.zxing.qrcode.QRCodeWriter().encode(url,
-                    com.google.zxing.BarcodeFormat.QR_CODE, 640, 640);
-        } catch (com.google.zxing.WriterException e) {
-            throw new IOException("QR generation failed");
-        }
-        var image = new java.awt.image.BufferedImage(640, 640, java.awt.image.BufferedImage.TYPE_BYTE_BINARY);
-        for (int y = 0; y < 640; y++) for (int x = 0; x < 640; x++)
-            image.setRGB(x, y, matrix.get(x, y) ? 0 : 0xffffff);
-        var png = new java.io.ByteArrayOutputStream();
-        javax.imageio.ImageIO.write(image, "png", png);
-        String boundary = "vk-" + UUID.randomUUID();
-        var button = Map.of("text", "Войти через VK ID", "url", url);
-        String fields = part(boundary, "chat_id", Long.toString(chat))
-                + part(boundary, "protect_content", "true")
-                + part(boundary, "caption", "Сканируй камерой телефона или нажми кнопку. Вход только на id.vk.com. "
-                        + "Через 5 минут QR устареет. После входа отправь сюда команду со страницы подтверждения.")
-                + part(boundary, "reply_markup", json.writeValueAsString(Map.of("inline_keyboard", List.of(List.of(button)))))
-                + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"vk.png\"\r\nContent-Type: image/png\r\n\r\n";
-        send("sendPhoto", "multipart/form-data; boundary=" + boundary, concat(ofString(fields),
-                ofByteArray(png.toByteArray()), ofString("\r\n--" + boundary + "--\r\n")), 30);
-    }
-
     void postCards(long chat, List<String> cards) throws IOException {
         for (String card : cards) {
             request("sendMessage", Map.of("chat_id", chat, "text", card, "parse_mode", "HTML",

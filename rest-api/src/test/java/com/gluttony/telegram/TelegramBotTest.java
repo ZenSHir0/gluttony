@@ -131,20 +131,6 @@ class TelegramBotTest {
     }
 
     @Test
-    void vkQrOnlyGoesToOwner() throws Exception {
-        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""),
-                new VkLogin("123", "https://example.org"))) {
-            bot.handle(message(43, "private", "/vk_login"));
-            bot.handle(message(42, "group", "/vk_login"));
-            assertTrue(requests.isEmpty());
-            bot.handle(message(42, "private", "/vk_login"));
-            var sent = requests.remove();
-            assertTrue(sent.contains("sendPhoto") && sent.contains("image/png") && sent.contains("https://id.vk.com/authorize"));
-            assertFalse(sent.contains("code_verifier"));
-        }
-    }
-
-    @Test
     void privateOwnerOnlyAndSetupMode() throws Exception {
         try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""))) {
             bot.handle(message(42, "private", "https://fixture.test/post"));
