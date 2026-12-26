@@ -25,6 +25,23 @@ class PinterestTest {
     }
 
     @Test
+    void sharedPinUsesCanonicalUrlWithoutInviteParameters() throws Exception {
+        var fixture = extractor("""
+                <script>{"entityId":"123456789","imageLargeUrl":"https://i.pinimg.com/a.jpg"}</script>
+                """);
+        URI shared = URI.create("https://www.pinterest.ru/pin/123456789/sent/?invite_code=test&sender=42");
+        var ex = new PinterestExtractor(fixture.transport(), uri -> switch (uri.getHost()) {
+            case "pin.it" -> URI.create("https://api.pinterest.com/url_shortener/abc/redirect/");
+            case "api.pinterest.com" -> shared;
+            default -> fail("Should fetch the canonical pin directly");
+        });
+        assertTrue(ex.supports(shared));
+        assertTrue(ex.supports(URI.create("https://ru.pinterest.com/pin/123456789/sent/")));
+        assertFalse(ex.supports(URI.create("https://ru.pinterest.com/pin/123456789/sent/other")));
+        assertEquals(Format.ZIP, ex.fetch(URI.create("https://pin.it/abc"), dir, null).format());
+    }
+
+    @Test
     void shortPinAndCarousel() throws Exception {
         var ex = extractor("""
                 <script>{"pin":{"id":"123456789","carousel_data":{"carousel_slots":[

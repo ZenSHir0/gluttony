@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 import static com.gluttony.core.ExtractionException.Reason.*;
 
 public record PinterestExtractor(MediaFiles.Transport transport, Redirect redirects) implements Extractor {
-    private static final Pattern PIN = Pattern.compile("/pin/(?:[^/]+--)?([0-9]{5,25})/?");
+    private static final Pattern PIN = Pattern.compile("/pin/(?:[^/]+--)?([0-9]{5,25})(?:/sent)?/?");
     private static final Pattern SCRIPT = Pattern.compile("(?is)<script\\b[^>]*>(.*?)</script>");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int LIMIT = 8 * 1024 * 1024;
