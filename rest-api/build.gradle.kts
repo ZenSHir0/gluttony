@@ -199,6 +199,7 @@ tasks.named<BootRun>("bootRun") {
 dependencies {
     implementation(platform("org.springframework.boot:spring-boot-dependencies:4.1.1"))
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    implementation("com.google.zxing:core:3.5.3")
     implementation(project(":core-api"))
     implementation(project(":job-orchestrator"))
     implementation(project(":extractors:extractor-soundcloud"))
