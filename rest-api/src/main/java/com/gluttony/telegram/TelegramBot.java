@@ -1,6 +1,7 @@
 package com.gluttony.telegram;
 
 import com.gluttony.core.Format;
+import static com.gluttony.core.Messages.text;
 import com.gluttony.jobs.Jobs;
 import com.gluttony.PublicDownloads;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,12 +25,6 @@ import java.util.concurrent.*;
 @ConditionalOnProperty(name = "gluttony.telegram.enabled", havingValue = "true")
 public final class TelegramBot implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(TelegramBot.class.getName());
-    private static final String HELP = """
-            Пришли ссылку на публикацию отдельным сообщением.
-            Для X покажу автора, текст и ссылку на пост. GIF придёт как MP4.
-            Фото и видео из одного поста пришлю альбомом.
-            Для выбора формата YouTube поставь /mp3 или /mp4 перед ссылкой.
-            /id — показать твой Telegram ID.""";
     private final SharedRequests shared = new SharedRequests();
     private final boolean open;
     private final Semaphore uploads = new Semaphore(2, true);
@@ -83,7 +78,8 @@ public final class TelegramBot implements AutoCloseable {
                 for (JsonNode update : api.updates(offset)) {
                     offset = update.path("update_id").asLong() + 1;
                     try {
-                        handle(update.path("message"));
+                        if (update.has("callback_query")) callback(update.path("callback_query"));
+                        else handle(update.path("message"));
                     } catch (IOException | RuntimeException failedReply) {
                         if (threads.isShutdown()) return;
                         LOG.log(System.Logger.Level.DEBUG, "Telegram reply failed");
@@ -102,6 +98,30 @@ public final class TelegramBot implements AutoCloseable {
         }
     }
 
+    void callback(JsonNode query) throws IOException {
+        var message = query.path("message");
+        var chat = message.path("chat");
+        var sender = query.path("from");
+        long id = chat.path("id").asLong(0);
+        long number = message.path("message_id").asLong(0);
+        String callbackId = query.path("id").asString("");
+        if (callbackId.isBlank() || number <= 0 || id <= 0 || !"private".equals(chat.path("type").asString(""))
+                || id != sender.path("id").asLong(0) || sender.path("is_bot").asBoolean(false)
+                || (!open && owner != id)) return;
+        var decision = open ? shared.check(id) : budget.take();
+        if (decision != MessageBudget.Decision.ACCEPT) {
+            if (decision == MessageBudget.Decision.WARN) api.answer(callbackId, text("limit"));
+            return;
+        }
+        String data = query.path("data").asString("");
+        if (!data.startsWith("menu:") || !BotMenu.known(data.substring(5))) {
+            api.answer(callbackId, text("menu.unknown"));
+            return;
+        }
+        api.answer(callbackId, null);
+        api.menu(id, number, data.substring(5), sender.path("first_name").asString(""));
+    }
+
     void handle(JsonNode message) throws IOException {
         var chat = message.path("chat");
         long id = chat.path("id").asLong(0);
@@ -112,19 +132,19 @@ public final class TelegramBot implements AutoCloseable {
         var decision = open ? shared.check(id) : budget.take();
         if (decision != MessageBudget.Decision.ACCEPT) {
             if ((open || owner > 0) && decision == MessageBudget.Decision.WARN)
-                api.text(id, "Слишком много сообщений. Лишние запросы пропущены. Повтори через несколько секунд.");
+                api.text(id, text("limit"));
             return;
         }
         if (text.equals("/id")) {
-            api.text(id, "Telegram ID " + id);
+            api.text(id, text("user.id").replace("{id}", Long.toString(id)));
             return;
         }
-        if (text.isEmpty() || text.equals("/start") || text.equals("/help")) {
-            api.text(id, HELP);
+        if (text.isEmpty() || text.equals("/start") || text.startsWith("/start ") || text.equals("/menu") || text.equals("/help")) {
+            api.menu(id, 0, text.equals("/help") ? "help" : "home", message.path("from").path("first_name").asString(""));
             return;
         }
         if (!open && !slots.tryAcquire()) {
-            api.text(id, "Уже выполняются четыре задачи. Попробуй позже.");
+            api.text(id, text("busy"));
             return;
         }
         boolean scheduled = false;
@@ -144,11 +164,11 @@ public final class TelegramBot implements AutoCloseable {
             } finally {
                 if (!scheduled && open) shared.leave(work, id);
             }
-            if (!open) api.text(id, "Принял задачу " + work.job);
+            if (!open) api.text(id, text("accepted"));
         } catch (IllegalArgumentException e) {
-            api.text(id, "Ссылка или формат не поддерживается. /help");
+            api.text(id, text("invalid"));
         } catch (RejectedExecutionException e) {
-            api.text(id, "Сервис занят. Попробуй позже.");
+            api.text(id, text("busy"));
         } finally {
             if (!scheduled && !open) slots.release();
         }
@@ -162,15 +182,7 @@ public final class TelegramBot implements AutoCloseable {
                 switch (status.state()) {
                     case QUEUED, RUNNING -> Thread.sleep(1000);
                     case FAILED -> {
-                        api.text(chat, switch (status.error()) {
-                            case "TRACK_NOT_ALLOWED" -> "Нет отметки CC0 или Public Domain для загрузки со звуком.";
-                            case "AUDIO_MISSING" -> "Не удалось прочитать аудиодорожку. Видео без звука не отправлено.";
-                            case "REGION_BLOCKED" -> "Публикация недоступна в регионе сервера.";
-                            case "LOW_DISK" -> "Мало места на сервере. Дождись очистки файлов.";
-                            case "NO_MEDIA" -> "В публикации нет доступных вложений этого типа.";
-                            case "LOOKUP_FAILED" -> "Не удалось получить данные публикации. Проверь ссылку и доступность поста.";
-                            default -> "Задача " + job + " завершилась с ошибкой " + status.error();
-                        });
+                        api.text(chat, text("error." + status.error()));
                         return;
                     }
                     case READY -> {
@@ -229,7 +241,7 @@ public final class TelegramBot implements AutoCloseable {
             LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + job);
             if (!threads.isShutdown()) {
                 try {
-                    api.text(chat, "Не удалось отправить все вложения. Попробуй позже.");
+                    api.text(chat, text("delivery"));
                 } catch (IOException ignored) {
                     // The Telegram API may still be unavailable.
                 }
@@ -242,18 +254,14 @@ public final class TelegramBot implements AutoCloseable {
 
     private void sendLink(long chat, UUID job, long size) throws IOException {
         if (!downloads.enabled()) {
-            if (open) {
-                api.text(chat, "Не удалось отправить файл в Telegram. Публичные ссылки отключены.");
-                return;
-            }
-            api.text(chat, "Файл больше 50 МБ. Скачай через SSH-туннель до удаления файла.\n"
-                    + "http://127.0.0.1:8080/api/v1/jobs/" + job + "/download");
+            api.text(chat, text("tooLarge"));
             return;
         }
         var link = downloads.issue(job);
         long seconds = java.time.Duration.between(java.time.Instant.now(), link.expiresAt()).toSeconds();
-        api.downloadButton(chat, "Файл готов · %.1f МБ\nСсылка действует ещё около %d мин."
-                .formatted(size / 1_000_000.0, Math.max(1, (seconds + 59) / 60)), link.url());
+        api.downloadButton(chat, text("download.ready")
+                .replace("{size}", String.format(java.util.Locale.ROOT, "%.1f", size / 1_000_000.0))
+                .replace("{minutes}", Long.toString(Math.max(1, (seconds + 59) / 60))), link.url());
     }
 
     public void close() {

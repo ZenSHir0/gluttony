@@ -253,7 +253,7 @@ class TelegramBotTest {
             try (var bot = new TelegramBot(busy, 42, api(), new PublicDownloads(busy, ""))) {
                 burst(bot, i -> message(42, "private", "https://fixture.test/post"));
                 assertTrue(started.await(2, TimeUnit.SECONDS));
-                assertEquals(4, requests.stream().filter(r -> r.contains("Принял задачу")).count());
+                assertEquals(4, requests.stream().filter(r -> r.contains(com.gluttony.core.Messages.text("accepted"))).count());
                 assertEquals(1, requests.stream().filter(r -> r.contains("Слишком много")).count());
                 assertEquals(7, requests.size());
                 requests.clear();
@@ -285,6 +285,35 @@ class TelegramBotTest {
         time.set(TimeUnit.SECONDS.toNanos(30));
         assertEquals(MessageBudget.Decision.ACCEPT, budget.take());
         assertEquals(MessageBudget.Decision.WARN, budget.take());
+    }
+
+    @Test
+    void menuEditsOneMessageAndChecksSender() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            var start = message(42, "private", "/start");
+            ((tools.jackson.databind.node.ObjectNode) start.path("from")).put("first_name", "Аня <3");
+            bot.handle(start);
+            var welcome = requests.remove();
+            assertTrue(welcome.contains("Привет, Аня &lt;3!") && welcome.contains("inline_keyboard"));
+            for (String page : List.of("video","photo","audio","sites","help")) assertTrue(welcome.contains("menu:" + page));
+            var query = json.readTree("""
+                    {"id":"button","data":"menu:audio","from":{"id":42,"first_name":"Аня"},
+                     "message":{"message_id":88,"chat":{"type":"private","id":42}}}
+                    """);
+            bot.callback(query);
+            assertTrue(requests.remove().contains("answerCallbackQuery"));
+            var edited = requests.remove();
+            assertTrue(edited.contains("editMessageText") && edited.contains("\"message_id\":88"));
+            assertTrue(edited.contains("/mp3") && edited.contains("menu:home"));
+            ((tools.jackson.databind.node.ObjectNode) query).put("data","menu:home");
+            bot.callback(query);
+            requests.remove();
+            assertTrue(requests.remove().contains("Привет, Аня!"));
+            ((tools.jackson.databind.node.ObjectNode) query.path("from")).put("id",99);
+            bot.callback(query);
+            assertTrue(requests.isEmpty());
+            assertFalse(com.gluttony.core.Messages.text("error.DOWNLOAD_FAILED").contains("DOWNLOAD_FAILED"));
+        }
     }
 
     @Test
@@ -436,7 +465,7 @@ class TelegramBotTest {
         try (var api = api()) {
             api.updates(123);
             String poll = requests.remove();
-            assertTrue(poll.contains("\"limit\":20") && poll.contains("getUpdates") && poll.contains("\"offset\":123"));
+            assertTrue(poll.contains("callback_query") && poll.contains("\"limit\":20") && poll.contains("getUpdates") && poll.contains("\"offset\":123"));
             var file = Files.writeString(storage.create(java.util.UUID.randomUUID()).resolve("test"), "media");
             Files.writeString(file.resolveSibling("artist.txt"), "Исполнитель");
             Files.writeString(file.resolveSibling("title.txt"), "Название");

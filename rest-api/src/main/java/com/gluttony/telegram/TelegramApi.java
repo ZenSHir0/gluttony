@@ -31,7 +31,16 @@ final class TelegramApi implements AutoCloseable {
     }
 
     JsonNode updates(long offset) throws IOException {
-        return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25, "allowed_updates", new String[]{"message"}));
+        return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25, "allowed_updates", new String[]{"message", "callback_query"}));
+    }
+
+    void menu(long chat, long message, String page, String name) throws IOException {
+        request(message > 0 ? "editMessageText" : "sendMessage", BotMenu.screen(chat, message, page, name));
+    }
+
+    void answer(String callback, String notice) throws IOException {
+        request("answerCallbackQuery", notice == null ? Map.of("callback_query_id", callback)
+                : Map.of("callback_query_id", callback, "text", notice));
     }
 
     void text(long chat, String text) throws IOException {
@@ -46,7 +55,7 @@ final class TelegramApi implements AutoCloseable {
     }
 
     void downloadButton(long chat, String text, String url) throws IOException {
-        var button = Map.of("text", "Скачать", "url", url);
+        var button = Map.of("text", com.gluttony.core.Messages.text("download.button"), "url", url);
         request("sendMessage", Map.of("chat_id", chat, "text", text,
                 "reply_markup", Map.of("inline_keyboard", java.util.List.of(java.util.List.of(button)))));
     }

@@ -4,6 +4,7 @@ import com.gluttony.core.ExtractionException;
 import com.gluttony.core.Extractor.Result;
 import com.gluttony.core.Extractor.Post;
 import com.gluttony.core.Format;
+import com.gluttony.core.Messages;
 import com.gluttony.license.MediaLicense;
 import java.nio.file.Files;
 import tools.jackson.databind.JsonNode;
@@ -105,8 +106,7 @@ public record TwitterArchive(Transport transport) {
             }
         } catch (ExtractionException e) {
             if (videoOnly || text.isBlank()) throw e;
-            text += e.reason() == TRACK_NOT_ALLOWED ? "\n\nВидео без отметки CC0 или Public Domain."
-                    : "\n\nВложения не удалось загрузить.";
+            text += "\n\n" + Messages.text(e.reason() == TRACK_NOT_ALLOWED ? "twitter.restricted" : "twitter.missing");
         }
         if (videoOnly || text.isBlank()) throw new ExtractionException(NO_MEDIA);
         String plain = author.isBlank() ? text : "@" + author + "\n" + text;

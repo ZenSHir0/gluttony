@@ -171,6 +171,7 @@ val distribution = tasks.register<Tar>("distribution") {
             into("deploy")
         }
         from(rootProject.file("API.md"))
+        from(rootProject.file("core-api/src/main/resources/bot-messages.properties"))
     }
     from(ffmpeg) {
         into("bin")
