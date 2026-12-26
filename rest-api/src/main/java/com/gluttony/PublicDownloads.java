@@ -21,6 +21,7 @@ import static org.springframework.http.HttpStatus.*;
 @RestController
 public class PublicDownloads {
     public record Download(String url, Instant expiresAt) {}
+    private final java.util.concurrent.Semaphore transfers = new java.util.concurrent.Semaphore(4);
     private final Jobs jobs;
     private final String origin;
 
@@ -61,6 +62,19 @@ public class PublicDownloads {
         response.setHeader("X-Content-Type-Options", "nosniff");
         if (!enabled()) throw new NoSuchElementException();
         UUID id = jobs.resolveLink(token);
+        if (!transfers.tryAcquire()) {
+            response.setHeader("Retry-After", "5");
+            response.setStatus(429);
+            return;
+        }
+        try {
+            transfer(id, request, response);
+        } finally {
+            transfers.release();
+        }
+    }
+
+    private void transfer(UUID id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         var format = jobs.status(id).format();
         jobs.withFile(id, path -> {
             try (var file = FileChannel.open(path)) {

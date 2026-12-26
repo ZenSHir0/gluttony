@@ -19,6 +19,7 @@ import java.util.UUID;
 import java.util.Base64;
 import java.security.SecureRandom;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
 
 public final class Jobs implements AutoCloseable {
     public enum State { QUEUED, RUNNING, READY, FAILED }
@@ -27,7 +28,10 @@ public final class Jobs implements AutoCloseable {
             this(id, state, format, null);
         }
     }
-    private record Entry(Status status, Path file, Instant expires, Extractor.Post post) {
+    private record Entry(Status status, Path file, Instant expires, Extractor.Post post, ReentrantLock lock) {
+        Entry(Status status, Path file, Instant expires, Extractor.Post post) {
+            this(status, file, expires, post, new ReentrantLock());
+        }
         Entry(Status status, Path file, Instant expires) { this(status, file, expires, null); }
     }
     public record Link(String token, Instant expiresAt) {}
@@ -50,10 +54,11 @@ public final class Jobs implements AutoCloseable {
         workers = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32));
     }
 
-    public Status submit(URI url, Format requested) {
+    public synchronized Status submit(URI url, Format requested) {
         Extractor extractor = registry.resolve(url);
         Format format = requested == null ? extractor.defaultFormat(url) : requested;
         if (format != null && !extractor.accepts(url, format)) throw new IllegalArgumentException("Unsupported format");
+        if (entries.size() >= 512) throw new RejectedExecutionException("Too many retained jobs");
         UUID id = UUID.randomUUID();
         Status status = new Status(id, State.QUEUED, format);
         entries.put(id, new Entry(status, null, Instant.MAX));
@@ -70,11 +75,18 @@ public final class Jobs implements AutoCloseable {
         entries.put(id, new Entry(new Status(id, State.RUNNING, format), null, Instant.MAX));
         try {
             Path dir = storage.create(id);
+            if (Files.getFileStore(dir).getUsableSpace() < 2L * 1024 * 1024 * 1024)
+                throw new ExtractionException(ExtractionException.Reason.LOW_DISK);
             var source = extractor.fetch(url, dir, format);
             format = source.format();
             Path result = format == Format.MP3 ? encoder.encode(source.file(), dir) : source.file();
             entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.post()));
         } catch (Exception e) {
+            try {
+                storage.delete(id);
+            } catch (IOException cleanup) {
+                e.addSuppressed(cleanup);
+            }
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             String error = e instanceof ExtractionException failure ? failure.reason().name() : "PROCESSING_FAILED";
             String summary = "Job " + id + " failed extractor=" + extractor.getClass().getSimpleName() + " error=" + error;
@@ -101,7 +113,8 @@ public final class Jobs implements AutoCloseable {
     public Link link(UUID id) {
         Entry entry = find(id);
         if (entry.file == null) throw new IllegalStateException();
-        synchronized (entry) {
+        entry.lock.lock();
+        try {
             find(id);
             return links.computeIfAbsent(id, key -> {
                 byte[] bytes = new byte[32];
@@ -110,6 +123,8 @@ public final class Jobs implements AutoCloseable {
                 tokens.put(token, key);
                 return new Link(token, entry.expires);
             });
+        } finally {
+            entry.lock.unlock();
         }
     }
 
@@ -132,24 +147,28 @@ public final class Jobs implements AutoCloseable {
     public void withFile(UUID id, FileAction action) throws IOException {
         Entry entry = find(id);
         if (entry.file == null) throw new IllegalStateException();
-        synchronized (entry) {
+        entry.lock.lock();
+        try {
             find(id);
             action.accept(entry.file);
+        } finally {
+            entry.lock.unlock();
         }
     }
 
     public void cleanup() {
         entries.forEach((id, entry) -> {
             if (Instant.now().isBefore(entry.expires)) return;
-            synchronized (entry) {
-                try {
-                    storage.delete(id);
-                    entries.remove(id, entry);
-                    Link link = links.remove(id);
-                    if (link != null) tokens.remove(link.token);
-                } catch (IOException e) {
-                    System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Cleanup failed", e);
-                }
+            if (!entry.lock.tryLock()) return;
+            try {
+                storage.delete(id);
+                entries.remove(id, entry);
+                Link link = links.remove(id);
+                if (link != null) tokens.remove(link.token);
+            } catch (IOException e) {
+                System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Cleanup failed", e);
+            } finally {
+                entry.lock.unlock();
             }
         });
     }

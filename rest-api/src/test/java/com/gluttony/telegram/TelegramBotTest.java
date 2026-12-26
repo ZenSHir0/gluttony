@@ -39,6 +39,7 @@ class TelegramBotTest {
         clip = Files.readAllBytes(file);
     }
 
+    private final java.util.concurrent.atomic.AtomicInteger extracted = new java.util.concurrent.atomic.AtomicInteger();
     private Jobs jobs;
     private TempStorage storage;
 
@@ -50,7 +51,9 @@ class TelegramBotTest {
                 String path = exchange.getRequestURI().getPath();
                 String body = new String(exchange.getRequestBody().readAllBytes());
                 requests.add(path + " " + body);
-                byte[] response = "{\"ok\":true,\"result\":[]}".getBytes();
+                byte[] response = (path.endsWith("/sendPhoto")
+                        ? "{\"ok\":true,\"result\":{\"photo\":[{\"file_id\":\"reusable-id\"}]}}"
+                        : "{\"ok\":true,\"result\":[]}").getBytes();
                 exchange.sendResponseHeaders(200, response.length);
                 exchange.getResponseBody().write(response);
             }
@@ -109,7 +112,16 @@ class TelegramBotTest {
             default -> throw new IOException("Unexpected path");
         }));
         var twitter = new TwitterExtractor((dir, args, phase) -> fail(), "unused", (url, file) -> fail(), archive);
-        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter)), new Mp3Encoder("unused"),
+        var instagram = new com.gluttony.instagram.InstagramExtractor((dir, args, phase) -> fail(), "unused", uri -> {
+            if (uri.getHost().equals("www.instagram.com")) {
+                extracted.incrementAndGet();
+                return new java.io.ByteArrayInputStream("""
+                        <script>{"shortcode":"BXIpIiDBxIc","display_url":"https://pic.fbcdn.net/nasa.jpg"}</script>
+                        """.getBytes());
+            }
+            return new java.io.ByteArrayInputStream(new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0});
+        }, Format.ZIP);
+        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter, instagram)), new Mp3Encoder("unused"),
                 storage, 1, Duration.ofMinutes(5));
     }
 
@@ -128,6 +140,151 @@ class TelegramBotTest {
         return json.createObjectNode().put("text", text)
                 .set("chat", json.createObjectNode().put("id", id).put("type", type))
                 .set("from", json.createObjectNode().put("id", id));
+    }
+
+    private void burst(TelegramBot bot, java.util.function.IntFunction<JsonNode> messages) throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var start = new CountDownLatch(1);
+            var results = new java.util.ArrayList<Future<Void>>();
+            for (int i = 0; i < 500; i++) {
+                var update = messages.apply(i);
+                results.add(pool.submit(() -> {
+                    start.await();
+                    bot.handle(update);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var result : results) result.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void publicBurstSharesOneUploadAcross500DistinctChats() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""), true)) {
+            burst(bot, i -> message(1000 + i, "private", i % 2 == 0
+                    ? "https://www.instagram.com/p/BXIpIiDBxIc/?igsh=" + i
+                    : "https://instagram.com/nasa/p/BXIpIiDBxIc?img_index=1&igsh=" + i));
+            var chats = new java.util.HashSet<Long>();
+            int uploads = 0;
+            for (int i = 0; i < 500; i++) {
+                String request = requests.poll(10, TimeUnit.SECONDS);
+                assertNotNull(request, "missing response " + i);
+                assertTrue(request.startsWith("/botTEST/sendPhoto "));
+                if (request.contains("image/jpeg")) {
+                    uploads++;
+                    var match = java.util.regex.Pattern.compile("name=\"chat_id\"\\s+([0-9]+)").matcher(request);
+                    assertTrue(match.find());
+                    chats.add(Long.parseLong(match.group(1)));
+                } else {
+                    var fields = json.readTree(request.substring(request.indexOf('{')));
+                    assertEquals("reusable-id", fields.path("photo").asString());
+                    chats.add(fields.path("chat_id").asLong());
+                }
+            }
+            assertEquals(1, uploads);
+            assertEquals(1, extracted.get());
+            assertEquals(500, chats.size());
+            for (long id = 1000; id < 1500; id++) assertTrue(chats.contains(id));
+        }
+    }
+
+    @Test
+    void sharedQueueLimitsAreIndependent() throws Exception {
+        var queue = new SharedRequests();
+        var first = queue.join(jobs, URI.create("https://fixture.test/one"), null, 1);
+        assertSame(first, queue.join(jobs, URI.create("https://fixture.test/one"), null, 2));
+        assertThrows(RejectedExecutionException.class,
+                () -> queue.join(jobs, URI.create("https://fixture.test/one"), null, 1));
+        queue.join(jobs, URI.create("https://fixture.test/two"), null, 1);
+        assertThrows(RejectedExecutionException.class,
+                () -> queue.join(jobs, URI.create("https://fixture.test/three"), null, 1));
+        for (int i = 0; i < 14; i++)
+            queue.join(jobs, URI.create("https://fixture.test/item" + i), null, 100 + i);
+        int refused = 0;
+        for (int i = 16; i < 500; i++) {
+            try {
+                queue.join(jobs, URI.create("https://fixture.test/item" + i), null, 100 + i);
+            } catch (RejectedExecutionException full) {
+                refused++;
+            }
+        }
+        assertEquals(484, refused);
+        assertSame(first, queue.join(jobs, URI.create("https://fixture.test/one"), null, 123));
+        queue.leave(first, 1);
+        queue.leave(first, 2);
+        queue.leave(first, 123);
+        queue.join(jobs, URI.create("https://fixture.test/full"), null, 123);
+    }
+
+    @Test
+    void strangersCannotConsumeOwnerBudget() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            burst(bot, i -> message(1000 + i, "private", "https://fixture.test/post"));
+            assertTrue(requests.isEmpty());
+            bot.handle(message(42, "private", "/id"));
+            assertTrue(requests.remove().contains("Telegram ID 42"));
+        }
+    }
+
+    @Test
+    void setupIdFloodHasGlobalBudget() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""))) {
+            burst(bot, i -> message(1000 + i, "private", "/id"));
+            assertEquals(3, requests.size());
+        }
+    }
+
+    @Test
+    void ownerFloodStopsAtFourActiveDownloads() throws Exception {
+        var gate = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        var slow = new Extractor() {
+            public boolean supports(URI url) { return true; }
+            public Format defaultFormat() { return Format.TXT; }
+            public Path extract(URI url, Path dir, Format format) throws IOException, InterruptedException {
+                started.countDown();
+                gate.await();
+                return Files.writeString(dir.resolve("result"), "done");
+            }
+        };
+        try (var busy = new Jobs(new ExtractorRegistry(List.of(slow)), new Mp3Encoder("unused"),
+                storage, 1, Duration.ofMinutes(5))) {
+            try (var bot = new TelegramBot(busy, 42, api(), new PublicDownloads(busy, ""))) {
+                burst(bot, i -> message(42, "private", "https://fixture.test/post"));
+                assertTrue(started.await(2, TimeUnit.SECONDS));
+                assertEquals(4, requests.stream().filter(r -> r.contains("Принял задачу")).count());
+                assertEquals(1, requests.stream().filter(r -> r.contains("Слишком много")).count());
+                assertEquals(7, requests.size());
+                requests.clear();
+                int rejected = 0;
+                for (int i = 0; i < 500; i++) {
+                    try {
+                        busy.submit(URI.create("https://fixture.test/post"), null);
+                    } catch (RejectedExecutionException full) {
+                        rejected++;
+                    }
+                }
+                assertEquals(471, rejected); // 1 running, 3 already queued, 29 free queue slots
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+    @Test
+    void budgetRefillsWithoutSleeping() {
+        var time = new java.util.concurrent.atomic.AtomicLong();
+        var budget = new MessageBudget(1, time::get);
+        assertEquals(MessageBudget.Decision.ACCEPT, budget.take());
+        assertEquals(MessageBudget.Decision.WARN, budget.take());
+        assertEquals(MessageBudget.Decision.DROP, budget.take());
+        time.set(TimeUnit.SECONDS.toNanos(2));
+        assertEquals(MessageBudget.Decision.ACCEPT, budget.take());
+        assertEquals(MessageBudget.Decision.DROP, budget.take());
+        time.set(TimeUnit.SECONDS.toNanos(30));
+        assertEquals(MessageBudget.Decision.ACCEPT, budget.take());
+        assertEquals(MessageBudget.Decision.WARN, budget.take());
     }
 
     @Test
@@ -279,7 +436,7 @@ class TelegramBotTest {
         try (var api = api()) {
             api.updates(123);
             String poll = requests.remove();
-            assertTrue(poll.contains("getUpdates") && poll.contains("\"offset\":123"));
+            assertTrue(poll.contains("\"limit\":20") && poll.contains("getUpdates") && poll.contains("\"offset\":123"));
             var file = Files.writeString(storage.create(java.util.UUID.randomUUID()).resolve("test"), "media");
             Files.writeString(file.resolveSibling("artist.txt"), "Исполнитель");
             Files.writeString(file.resolveSibling("title.txt"), "Название");

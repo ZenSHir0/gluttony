@@ -31,7 +31,7 @@ final class TelegramApi implements AutoCloseable {
     }
 
     JsonNode updates(long offset) throws IOException {
-        return request("getUpdates", Map.of("offset", offset, "timeout", 25, "allowed_updates", new String[]{"message"}));
+        return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25, "allowed_updates", new String[]{"message"}));
     }
 
     void text(long chat, String text) throws IOException {
@@ -55,20 +55,56 @@ final class TelegramApi implements AutoCloseable {
         return send(method, "application/json", ofByteArray(json.writeValueAsBytes(data)), 45);
     }
 
-    void upload(long chat, Path file, Format format, String caption) throws IOException {
+    record Batch(List<Map<String,Object>> files, String caption) {}
+
+    private static Batch reusable(JsonNode result, String caption) {
+        var files = new ArrayList<Map<String,Object>>();
+        for (var message : result.isArray() ? result : List.of(result)) {
+            String type = message.has("photo") ? "photo" : message.has("audio") ? "audio" : "video";
+            var file = message.path(type);
+            if (file.isArray()) file = file.path(file.size() - 1);
+            String id = file.path("file_id").asString("");
+            if (id.isBlank()) return new Batch(List.of(), null);
+            var item = new java.util.HashMap<String,Object>();
+            item.put("type", type);
+            item.put("media", id);
+            if (type.equals("video")) item.put("supports_streaming", true);
+            if (files.isEmpty() && caption != null) {
+                item.put("caption", caption);
+                item.put("parse_mode", "HTML");
+            }
+            files.add(item);
+        }
+        return new Batch(files, caption);
+    }
+
+    void resend(long chat, List<Batch> batches) throws IOException {
+        for (var batch : batches) {
+            if (batch.files().size() > 1) {
+                request("sendMediaGroup", Map.of("chat_id", chat, "media", batch.files()));
+            } else {
+                var fields = new java.util.HashMap<>(batch.files().getFirst());
+                String type = (String) fields.remove("type");
+                fields.put(type, fields.remove("media"));
+                fields.put("chat_id", chat);
+                request("send" + Character.toUpperCase(type.charAt(0)) + type.substring(1), fields);
+            }
+        }
+    }
+
+    List<Batch> upload(long chat, Path file, Format format, String caption) throws IOException {
         if (format != Format.MP4) {
-            sendFile(chat, file, format, caption);
-            return;
+            return sendFile(chat, file, format, caption);
         }
         Path prepared = TelegramVideo.prepare(ffmpeg, file);
         try {
-            sendFile(chat, prepared, format, caption);
+            return sendFile(chat, prepared, format, caption);
         } finally {
             java.nio.file.Files.deleteIfExists(prepared);
         }
     }
 
-    private void sendFile(long chat, Path file, Format format, String caption) throws IOException {
+    private List<Batch> sendFile(long chat, Path file, Format format, String caption) throws IOException {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
@@ -86,19 +122,23 @@ final class TelegramApi implements AutoCloseable {
         String prefix = fields + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
                 + "\"; filename=\"gluttony." + format.extension() + "\"\r\nContent-Type: " + format.mime + "\r\n\r\n";
         String method = "send" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
-        send(method, "multipart/form-data; boundary=" + boundary,
+        JsonNode result = send(method, "multipart/form-data; boundary=" + boundary,
                 concat(ofString(prefix), ofFile(file), ofString("\r\n--" + boundary + "--\r\n")), 180);
+        Batch batch = reusable(result, caption);
+        return batch.files().isEmpty() ? List.of() : List.of(batch);
     }
 
     private static String captionFields(String boundary, String caption) {
         return part(boundary, "caption", caption) + part(boundary, "parse_mode", "HTML");
     }
 
-    void album(long chat, Path archive, String caption) throws IOException {
-        TelegramAlbum.deliver(archive, ffmpeg, (items, first) -> sendBatch(chat, items, first ? caption : null));
+    List<Batch> album(long chat, Path archive, String caption) throws IOException {
+        var batches = new ArrayList<Batch>();
+        TelegramAlbum.deliver(archive, ffmpeg, (items, first) -> batches.add(sendBatch(chat, items, first ? caption : null)));
+        return batches.stream().anyMatch(b -> b.files().isEmpty()) ? List.of() : batches;
     }
 
-    private void sendBatch(long chat, List<Path> items, String caption) throws IOException {
+    private Batch sendBatch(long chat, List<Path> items, String caption) throws IOException {
         String boundary = "gluttony-" + UUID.randomUUID();
         var body = new ArrayList<HttpRequest.BodyPublisher>();
         body.add(ofString(part(boundary, "chat_id", Long.toString(chat))));
@@ -134,19 +174,39 @@ final class TelegramApi implements AutoCloseable {
         }
         if (group) body.add(1, ofString(part(boundary, "media", json.writeValueAsString(media))));
         body.add(ofString("--" + boundary + "--\r\n"));
-        send(method, "multipart/form-data; boundary=" + boundary,
+        JsonNode result = send(method, "multipart/form-data; boundary=" + boundary,
                 concat(body.toArray(HttpRequest.BodyPublisher[]::new)), 300);
+        return reusable(result, caption);
     }
 
     private static String part(String boundary, String name, String value) {
         return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
     }
 
+    private long nextSend = System.nanoTime();
+
+    private synchronized long reserveSend() {
+        long now = System.nanoTime();
+        long delay = Math.max(0, nextSend - now);
+        nextSend = now + delay + 70_000_000L;
+        return delay;
+    }
+
     private JsonNode send(String method, String type, HttpRequest.BodyPublisher body, int timeout) throws IOException {
         var request = HttpRequest.newBuilder(base.resolve(method)).timeout(Duration.ofSeconds(timeout))
                 .header("Content-Type", type).POST(body).build();
         try {
+            boolean outgoing = !method.equals("getUpdates");
+            if (outgoing) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(reserveSend());
             var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (outgoing && response.statusCode() == 429) {
+                int wait = json.readTree(response.body()).path("parameters").path("retry_after").asInt(1);
+                if (wait > 0 && wait <= 60) {
+                    Thread.sleep(wait * 1000L);
+                    java.util.concurrent.TimeUnit.NANOSECONDS.sleep(reserveSend());
+                    response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                }
+            }
             if (response.statusCode() != 200) throw new IOException("Telegram HTTP " + response.statusCode());
             JsonNode result = json.readTree(response.body());
             if (!result.path("ok").asBoolean(false)) throw new IOException("Telegram rejected request");

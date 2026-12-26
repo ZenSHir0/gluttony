@@ -1,0 +1,82 @@
+package com.gluttony.telegram;
+
+import com.gluttony.core.Format;
+import com.gluttony.jobs.Jobs;
+import java.net.URI;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
+
+final class SharedRequests {
+    private record Key(URI url, Format format) {}
+    static final class Work {
+        final UUID job;
+        final ReentrantLock delivery = new ReentrantLock(true);
+        final Set<Long> waiting = new HashSet<>();
+        List<TelegramApi.Batch> cached = List.of();
+        long linkSize;
+        long lastUse = System.nanoTime();
+
+        Work(UUID job) { this.job = job; }
+    }
+
+    private final Map<Key, Work> tasks = new HashMap<>();
+    private final Map<Long, Integer> pending = new HashMap<>();
+    private final Map<Long, MessageBudget> budgets = new LinkedHashMap<>(128, 0.75f, true);
+    private int active;
+    private int total;
+
+    synchronized MessageBudget.Decision check(long chat) {
+        if (budgets.size() >= 2048 && !budgets.containsKey(chat))
+            budgets.remove(budgets.keySet().iterator().next());
+        return budgets.computeIfAbsent(chat, id -> new MessageBudget(6, System::nanoTime)).take();
+    }
+
+    synchronized Work join(Jobs jobs, URI url, Format format, long chat) {
+        if (pending.getOrDefault(chat, 0) >= 2 || total >= 512) throw new RejectedExecutionException();
+        long now = System.nanoTime();
+        tasks.values().removeIf(w -> w.waiting.isEmpty() && now - w.lastUse > TimeUnit.MINUTES.toNanos(5));
+        // Instagram ignores share parameters, including img_index, and fetches the whole post.
+        if ("https".equalsIgnoreCase(url.getScheme()) && url.getRawUserInfo() == null && url.getPort() == -1
+                && url.getHost() != null && url.getHost().matches("(?i)(?:www[.]|m[.])?instagram[.]com")
+                && url.getRawPath().matches("/(?:[A-Za-z0-9._]+/)?(?:p|reels?)/[A-Za-z0-9_-]{1,28}/?")) {
+            String[] parts = url.getRawPath().split("/");
+            String kind = parts[parts.length - 2].equals("p") ? "p" : "reel";
+            url = URI.create("https://www.instagram.com/" + kind + "/" + parts[parts.length - 1] + "/");
+        }
+        Key key = new Key(url, format);
+        Work work = tasks.get(key);
+        if (work != null && work.waiting.isEmpty()) {
+            try {
+                if (jobs.status(work.job).state() != Jobs.State.READY) work = null;
+            } catch (NoSuchElementException expired) {
+                work = null;
+            }
+        }
+        if (work == null || work.waiting.isEmpty()) {
+            if (active >= 16) throw new RejectedExecutionException();
+            if (work == null) {
+                if (tasks.size() >= 128) {
+                    var oldest = tasks.values().stream().filter(w -> w.waiting.isEmpty())
+                            .min(Comparator.comparingLong(w -> w.lastUse)).orElseThrow();
+                    tasks.values().remove(oldest);
+                }
+                work = new Work(jobs.submit(url, format).id());
+                tasks.put(key, work);
+            }
+            active++;
+        }
+        if (!work.waiting.add(chat)) throw new RejectedExecutionException();
+        pending.merge(chat, 1, Integer::sum);
+        total++;
+        return work;
+    }
+
+    synchronized void leave(Work work, long chat) {
+        if (!work.waiting.remove(chat)) return;
+        pending.computeIfPresent(chat, (id, count) -> count == 1 ? null : count - 1);
+        total--;
+        work.lastUse = System.nanoTime();
+        if (work.waiting.isEmpty()) active--;
+    }
+}
