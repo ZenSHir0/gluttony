@@ -120,6 +120,18 @@ curl -fsS http://127.0.0.1:8080/health
 sudo journalctl -u gluttony -b --no-pager -g 'yt-dlp startup|PYI-|Traceback|Permission denied' -n 40
 ```
 
+Для просмотра ошибок SoundCloud в реальном времени запустите команду и повторите запрос.
+
+```sh
+sudo journalctl -u gluttony -f -o cat -g 'extractor=SoundCloudExtractor'
+```
+
+В строке задачи указаны её ID, экстрактор и код ошибки. Для сбоя процесса yt-dlp
+добавляются этап (lookup или download), код выхода exit и причина reason.
+Например, HTTP_403 означает отказ сервера, DNS_FAILED — ошибку разрешения имени.
+UNCLASSIFIED означает, что известный шаблон ошибки не найден. Приложение анализирует
+последние 8 КиБ stderr в памяти и не пишет исходный вывод yt-dlp в журнал.
+
 Для временной распаковки утилит используется приватный /tmp службы.
 Рабочие файлы задач и кэш остаются на диске в /var/cache/gluttony.
 

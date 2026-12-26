@@ -22,23 +22,30 @@ public interface YtDlpRunner {
                 builder.command().addAll(List.of("--proxy", "http://" + proxyHost + ":" + proxyPort));
             }
             builder.command().addAll(args);
-            builder.directory(directory.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+            builder.directory(directory.toFile());
             if (failure == Reason.LOOKUP_FAILED) {
                 builder.redirectOutput(directory.resolve("track.txt").toFile());
             } else {
                 builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             }
+            String stage = failure == Reason.LOOKUP_FAILED ? "lookup" : "download";
             Process process;
             try {
                 process = builder.start();
             } catch (IOException e) {
-                throw new ExtractionException(failure, e);
+                throw failed(failure, stage, "not-started", "START_FAILED", e);
             }
+            var diagnostics = new YtDlpDiagnostics();
+            Thread reader = Thread.startVirtualThread(() -> diagnostics.drain(process.getErrorStream()));
             try {
                 if (!process.waitFor(failure == Reason.LOOKUP_FAILED ? 45 : 300, TimeUnit.SECONDS)) {
-                    throw new ExtractionException(Reason.TIMEOUT);
+                    throw failed(Reason.TIMEOUT, stage, "timeout", "TIME_LIMIT", null);
                 }
-                if (process.exitValue() != 0) throw new ExtractionException(failure);
+                if (process.exitValue() != 0) {
+                    reader.join(2000);
+                    String reason = reader.isAlive() ? "STDERR_PENDING" : diagnostics.reason();
+                    throw failed(failure, stage, Integer.toString(process.exitValue()), reason, null);
+                }
             } finally {
                 if (process.isAlive()) {
                     process.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -46,5 +53,10 @@ public interface YtDlpRunner {
                 }
             }
         };
+    }
+
+    private static ExtractionException failed(Reason failure, String stage, String exit, String reason, IOException cause) {
+        String detail = "yt-dlp failed stage=" + stage + " exit=" + exit + " reason=" + reason;
+        return new ExtractionException(failure, cause, detail);
     }
 }

@@ -29,6 +29,29 @@ class MediaPipelineTest {
     }
 
     @Test
+    @EnabledIfSystemProperty(named = "test.ytdlp", matches = ".+")
+    void reportsHttpFailureWithoutPrivateUrl() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(403, -1);
+            }
+        });
+        server.start();
+        try {
+            var runner = YtDlpRunner.process(System.getProperty("test.ytdlp"));
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/private?token=secret";
+            var error = assertThrows(ExtractionException.class, () -> runner.run(temp,
+                    List.of("--proxy", "", "--retries", "0", "--", url), ExtractionException.Reason.DOWNLOAD_FAILED));
+            assertEquals(ExtractionException.Reason.DOWNLOAD_FAILED, error.reason());
+            assertTrue(error.diagnostic().matches("yt-dlp failed stage=download exit=[1-9][0-9]* reason=HTTP_403"),
+                    error.diagnostic());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void refusesSilentMp4() throws Exception {
         run("-f", "lavfi", "-i", "color=s=64x64:d=0.5", "-c:v", "mpeg4", "silent.mp4");
         var extractor = new YouTubeExtractor((dir, args, phase) -> {

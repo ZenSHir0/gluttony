@@ -76,8 +76,12 @@ public final class Jobs implements AutoCloseable {
             entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.post()));
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Job " + id + " failed", e);
             String error = e instanceof ExtractionException failure ? failure.reason().name() : "PROCESSING_FAILED";
+            String summary = "Job " + id + " failed extractor=" + extractor.getClass().getSimpleName() + " error=" + error;
+            if (e instanceof ExtractionException failure && !failure.diagnostic().isEmpty()) {
+                summary += " " + failure.diagnostic();
+            }
+            System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, summary, e);
             entries.put(id, new Entry(new Status(id, State.FAILED, format, error), null, Instant.now().plus(ttl)));
         }
     }
