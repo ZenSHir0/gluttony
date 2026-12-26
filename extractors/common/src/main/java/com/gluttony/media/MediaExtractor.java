@@ -46,11 +46,12 @@ public abstract class MediaExtractor implements Extractor {
         var track = trackPattern.matcher(Files.readString(metadata).strip());
         if (!track.matches()) throw new ExtractionException(INVALID_TRACK);
         String id = track.group(1);
-        // String license = track.group(2);
-        // boolean licensed = List.of("cc0", "cc0 1.0", "cc-zero", "public-domain", "public domain")
-        //         .contains(license.toLowerCase(Locale.ROOT));
-        // boolean video = format == Format.MP4;
-        // if (!licensed && !(video && allowSilent)) throw new ExtractionException(TRACK_NOT_ALLOWED);
+        String license = track.group(2);
+        boolean licensed = false
+                // List.of("cc0", "cc0 1.0", "cc-zero", "public-domain", "public domain")
+                // .contains(license.toLowerCase(Locale.ROOT));
+        boolean video = format == Format.MP4;
+        if (!licensed && !(video && allowSilent)) throw new ExtractionException(TRACK_NOT_ALLOWED);
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");
         String selector = video ? "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]" : "bestaudio/best";
         if (!licensed) selector = "bestvideo[ext=mp4][acodec=none]";
