@@ -6,15 +6,21 @@ import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
 public record Mp3Encoder(String executable) {
-    private Path thumbnail(Path dir) throws InterruptedException {
+    private Path thumbnail(Path dir, Path source) throws InterruptedException {
         Path jpeg = dir.resolve("cover.jpg");
-        for (String extension : java.util.List.of("jpg", "jpeg", "png", "webp")) {
-            Path image = dir.resolve("artwork." + extension);
+        var candidates = new java.util.ArrayList<Path>();
+        try (var files = Files.list(dir)) {
+            files.filter(path -> path.getFileName().toString().matches("(?i)artwork(?:[.][a-z0-9_-]+)*[.](jpg|jpeg|png|webp|avif|gif|jfif)"))
+                    .sorted().limit(3).forEach(candidates::add);
+        } catch (IOException ignored) { /* Try the source's embedded artwork. */ }
+        candidates.add(source);
+        for (Path image : candidates) {
             if (!Files.isRegularFile(image)) continue;
             try {
-                if (Files.size(image) > 10_000_000) continue;
+                if (!image.equals(source) && Files.size(image) > 10_000_000) continue;
                 Process process = new ProcessBuilder(executable, "-nostdin", "-v", "error", "-y",
                         "-protocol_whitelist", "file", "-threads", "1", "-i", image.toAbsolutePath().toString(),
+                        "-map", image.equals(source) ? "0:v:disp:attached_pic" : "0:v:0",
                         "-frames:v", "1", "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
                         "-q:v", "3", jpeg.toAbsolutePath().toString())
                         .redirectError(ProcessBuilder.Redirect.DISCARD).start();
@@ -36,11 +42,13 @@ public record Mp3Encoder(String executable) {
         Path output = workDir.resolve("audio.mp3");
         var builder = new ProcessBuilder(executable, "-nostdin", "-v", "error", "-n",
                 "-protocol_whitelist", "file", "-i", source.toAbsolutePath().toString());
-        Path cover = thumbnail(workDir);
+        Path cover = thumbnail(workDir, source);
         if (cover != null) builder.command().addAll(java.util.List.of("-protocol_whitelist", "file", "-i",
-                cover.toAbsolutePath().toString(), "-map", "1:v:0", "-c:v", "copy", "-disposition:v", "attached_pic",
-                "-metadata:s:v", "comment=Cover (front)"));
+                cover.toAbsolutePath().toString()));
         builder.command().addAll(java.util.List.of("-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3"));
+        if (cover != null) builder.command().addAll(java.util.List.of("-map", "1:v:0", "-c:v", "copy",
+                "-disposition:v", "attached_pic", "-metadata:s:v", "title=Album cover",
+                "-metadata:s:v", "comment=Cover (front)"));
         var tags = AudioTags.read(workDir);
         if (!tags.title().isBlank()) builder.command().addAll(java.util.List.of("-metadata", "title=" + tags.title()));
         if (!tags.artist().isBlank()) builder.command().addAll(java.util.List.of("-metadata", "artist=" + tags.artist()));
@@ -55,6 +63,8 @@ public record Mp3Encoder(String executable) {
             if (process.exitValue() != 0 || Files.size(output) == 0) {
                 throw new IOException("MP3 encoding failed");
             }
+            System.getLogger(Mp3Encoder.class.getName()).log(System.Logger.Level.INFO,
+                    "MP3 job=" + workDir.getFileName() + " artwork=" + (cover == null ? "missing" : "embedded"));
             return output;
         } finally {
             if (process.isAlive()) {

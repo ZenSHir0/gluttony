@@ -17,7 +17,15 @@ final class InlineSearch {
 
     private final Map<Key,String> audio = new LinkedHashMap<>();
     private final Map<Long,String> latest = new ConcurrentHashMap<>();
-    private final Semaphore slots = new Semaphore(3);
+    private static final class Lookup {
+        final long created = System.nanoTime();
+        volatile java.nio.file.Path output;
+        volatile Future<List<SoundCloudSearch.Track>> task;
+        List<SoundCloudSearch.Track> partial = List.of();
+    }
+    private final LinkedHashMap<String, Lookup> searches = new LinkedHashMap<>();
+    private final Map<Long,String> typing = new HashMap<>();
+    private final Map<Key, UUID> preparing = new HashMap<>();
     private final SoundCloudSearch search;
     private final Jobs jobs;
     private final TelegramApi api;
@@ -48,6 +56,13 @@ final class InlineSearch {
         if (id.isBlank() || (latest.size() >= 64 && !latest.containsKey(user))) return;
         String term = update.path("query").asString("").replaceAll("(?U)[\\s\\p{Cc}]+", " ").strip();
         latest.put(user, id);
+        synchronized (searches) {
+            String previous = typing.put(user, term);
+            if (previous != null && !previous.equals(term) && !typing.containsValue(previous)) {
+                Lookup old = searches.get(previous);
+                if (old != null && !old.task.isDone() && old.task.cancel(true)) searches.remove(previous);
+            }
+        }
         threads.execute(() -> {
             try {
                 Thread.sleep(350);
@@ -57,34 +72,93 @@ final class InlineSearch {
                     api.inlineResults(id, List.of());
                     return;
                 }
-                List<SoundCloudSearch.Track> tracks = lookup(user, id, term);
-                if (id.equals(latest.get(user))) api.inlineResults(id, results(user, tracks));
+                respond(user, id, term);
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } catch (IOException | RuntimeException e) {
-                LOG.log(System.Logger.Level.DEBUG, "Inline query expired or rejected");
+                LOG.log(System.Logger.Level.WARNING, "inlineSearch replyFailed=" + e.getClass().getSimpleName());
             } finally {
-                latest.remove(user, id);
+                synchronized (searches) {
+                    if (latest.remove(user, id)) typing.remove(user);
+                }
             }
         });
     }
 
-    private List<SoundCloudSearch.Track> lookup(long user, String id, String term) throws InterruptedException {
-        if (!slots.tryAcquire(1200, TimeUnit.MILLISECONDS)) return List.of();
-        try {
-            if (!id.equals(latest.get(user))) return List.of();
-            var future = jobs.lookup(() -> id.equals(latest.get(user)) ? search.find(term, true)
-                    : List.<SoundCloudSearch.Track>of());
-            try {
-                return future.get(7, TimeUnit.SECONDS);
-            } finally {
-                future.cancel(true);
+    private Lookup lookup(String term) {
+        synchronized (searches) {
+            long now = System.nanoTime();
+            searches.values().removeIf(item -> item.task.isDone() &&
+                    (item.task.state() != Future.State.SUCCESS || now - item.created > TimeUnit.MINUTES.toNanos(2)));
+            Lookup existing = searches.get(term);
+            if (existing != null) return existing;
+            if (searches.values().stream().filter(item -> !item.task.isDone()).count() >= 3)
+                throw new RejectedExecutionException();
+            if (searches.size() >= 64) {
+                var iterator = searches.values().iterator();
+                while (iterator.hasNext()) {
+                    if (iterator.next().task.isDone()) {
+                        iterator.remove();
+                        break;
+                    }
+                }
             }
-        } catch (ExecutionException | TimeoutException | RejectedExecutionException failed) {
-            return List.of();
-        } finally {
-            slots.release();
+            Lookup item = new Lookup();
+            item.task = jobs.lookup(() -> {
+                long start = System.nanoTime();
+                var tracks = search.find(term, true, path -> item.output = path);
+                LOG.log(System.Logger.Level.INFO, "inlineSearch queueMs=" + (start - item.created) / 1_000_000
+                        + " lookupMs=" + (System.nanoTime() - start) / 1_000_000 + " eligible=" + tracks.size());
+                item.output = null;
+                return tracks;
+            });
+            searches.put(term, item);
+            return item;
         }
+    }
+
+    private void respond(long user, String id, String term) throws InterruptedException, IOException {
+        long start = System.nanoTime();
+        List<SoundCloudSearch.Track> tracks = List.of();
+        String outcome = "busy";
+        try {
+            Lookup item = lookup(term);
+            boolean cached = item.task.isDone();
+            while (id.equals(latest.get(user))) {
+                try {
+                    tracks = item.task.get(400, TimeUnit.MILLISECONDS);
+                    outcome = cached ? "cached" : "complete";
+                    break;
+                } catch (TimeoutException pending) {
+                    long elapsed = System.nanoTime() - start;
+                    if (elapsed < TimeUnit.SECONDS.toNanos(3)) continue;
+                    try {
+                        tracks = search.partial(item.output);
+                    } catch (IOException | tools.jackson.core.JacksonException writing) {
+                        // The worker may have finished and removed its temporary directory.
+                    }
+                    if (!tracks.isEmpty() || elapsed >= TimeUnit.MILLISECONDS.toNanos(6000)) {
+                        synchronized (searches) {
+                            if (tracks.size() > item.partial.size()) item.partial = tracks;
+                        }
+                        outcome = tracks.isEmpty() ? "pending" : "partial";
+                        break;
+                    }
+                }
+            }
+        } catch (CancellationException | RejectedExecutionException busy) {
+            outcome = "busy";
+        } catch (ExecutionException failed) {
+            outcome = "failed";
+            LOG.log(System.Logger.Level.WARNING, "inlineSearch failed=" + failed.getCause().getClass().getSimpleName());
+        }
+        if (!id.equals(latest.get(user))) return;
+        var rows = results(user, tracks);
+        LOG.log(System.Logger.Level.INFO, "inlineSearch outcome=" + outcome + " results=" + rows.size()
+                + " elapsedMs=" + (System.nanoTime() - start) / 1_000_000);
+        if (rows.isEmpty() && !outcome.equals("complete") && !outcome.equals("cached"))
+            api.inlineNotice(id, outcome.equals("pending") ? "sc.inline.pending" : "sc.inline.retry");
+        else api.inlineResults(id, rows);
     }
 
     private synchronized List<Map<String,Object>> results(long user, List<SoundCloudSearch.Track> tracks) {
@@ -104,9 +178,23 @@ final class InlineSearch {
         return rows;
     }
 
-    private UUID startAudio(long user, URI track) {
+    private synchronized UUID startAudio(long user, URI track) {
+        Key key = new Key(user, track);
+        UUID existing = preparing.get(key);
+        if (existing != null) return existing;
         if (shared.check(user) != MessageBudget.Decision.ACCEPT) throw new RejectedExecutionException();
+        // Don't make a selected MP3 wait behind the rest of its own 50-result search.
+        synchronized (searches) {
+            for (Lookup lookup : searches.values()) {
+                if (!lookup.task.isDone() && lookup.partial.stream().anyMatch(t -> t.url().equals(track))
+                        && lookup.task.cancel(true)) {
+                    lookup.task = CompletableFuture.completedFuture(lookup.partial);
+                    lookup.output = null;
+                }
+            }
+        }
         var work = shared.join(jobs, track, Format.MP3, user);
+        preparing.put(key, work.job);
         try {
             threads.execute(() -> {
                 try {
@@ -120,9 +208,11 @@ final class InlineSearch {
                     Thread.currentThread().interrupt();
                 } finally {
                     shared.leave(work, user);
+                    synchronized (this) { preparing.remove(key, work.job); }
                 }
             });
         } catch (RejectedExecutionException stopped) {
+            preparing.remove(key);
             shared.leave(work, user);
             throw stopped;
         }

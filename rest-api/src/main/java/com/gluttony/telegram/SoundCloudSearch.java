@@ -52,7 +52,7 @@ final class SoundCloudSearch {
             api.text(chat, text("sc.wait"));
             threads.execute(() -> {
                 try {
-                    var tracks = jobs.lookup(() -> find(term, false)).get();
+                    var tracks = jobs.lookup(() -> find(term, false, ignored -> {})).get();
                     if (tracks.isEmpty()) api.text(chat, text("sc.empty"));
                     else api.tracks(chat, text("sc.results"), buttons(chat, tracks));
                 } catch (InterruptedException stopped) {
@@ -73,48 +73,64 @@ final class SoundCloudSearch {
         }
     }
 
-    List<Track> find(String query, boolean audioOnly) throws IOException, InterruptedException {
+    List<Track> find(String query, boolean audioOnly, java.util.function.Consumer<java.nio.file.Path> output) throws IOException, InterruptedException {
         try (var storage = new TempStorage()) {
             var dir = storage.create(UUID.randomUUID());
             String limit = audioOnly ? "50" : "5";
-            runner.run(dir, List.of("--yes-playlist", "--playlist-end", limit, "--flat-playlist",
+            output.accept(dir.resolve("track.txt"));
+            runner.run(dir, List.of("--lazy-playlist", "--yes-playlist", "--playlist-end", limit, "--flat-playlist",
                     "--simulate", "--skip-download", "--encoding", "utf-8", "--print",
                     "%(.{id,webpage_url,title,uploader,license})j", "--", "scsearch" + limit + ":" + query),
                     ExtractionException.Reason.LOOKUP_FAILED);
             var file = dir.resolve("track.txt");
             if (Files.size(file) > 65536) throw new IOException("Oversized search response");
-            var tracks = new ArrayList<Track>();
-            var json = new ObjectMapper();
-            for (String line : Files.readAllLines(file)) {
-                if (line.isBlank()) continue;
-                var item = json.readTree(line);
-                String link = item.path("webpage_url").asString("");
-                if (!link.matches("https://soundcloud[.]com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/?")) continue;
-                URI url = URI.create(link);
-                if (!jobs.supports(url, Format.MP3)) continue;
-                String name = item.path("title").asString("").strip();
-                if (name.isEmpty()) continue;
-                String artist = item.path("uploader").asString("").strip();
-                artist = artist.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
-                if (artist.codePointCount(0, artist.length()) > 48) artist = artist.substring(0, artist.offsetByCodePoints(0, 48));
-                name = name.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
-                if (name.codePointCount(0, name.length()) > 55) name = name.substring(0, name.offsetByCodePoints(0, 54)) + "…";
-                boolean allowed = false;
-                String id = item.path("id").asString("");
-                if (id.matches("[0-9]+")) {
-                    try {
-                        MediaLicense.downloadFilter(id, item.path("license").asString(""));
-                        allowed = true;
-                    } catch (ExtractionException unavailable) {
-                        // Only offer the original page.
-                    }
-                }
-                if (audioOnly && !allowed) continue;
-                tracks.add(new Track(url, name, artist, allowed));
-                if (tracks.size() == 5) break;
-            }
-            return tracks;
+            return parse(Files.readAllLines(file), audioOnly);
         }
+    }
+
+    // Only decode complete JSON lines. yt-dlp may still be writing a multi-byte character.
+    List<Track> partial(java.nio.file.Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) return List.of();
+        try (var stream = Files.newInputStream(file)) {
+            byte[] data = stream.readNBytes(65536);
+            int end = data.length;
+            while (end > 0 && data[end - 1] != '\n') end--;
+            return parse(new String(data, 0, end, java.nio.charset.StandardCharsets.UTF_8).lines().toList(), true);
+        }
+    }
+
+    private List<Track> parse(List<String> lines, boolean audioOnly) {
+        var tracks = new ArrayList<Track>();
+        var json = new ObjectMapper();
+        for (String line : lines) {
+            if (line.isBlank()) continue;
+            var item = json.readTree(line);
+            String link = item.path("webpage_url").asString("");
+            if (!link.matches("https://soundcloud[.]com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/?")) continue;
+            URI url = URI.create(link);
+            if (!jobs.supports(url, Format.MP3)) continue;
+            String name = item.path("title").asString("").strip();
+            if (name.isEmpty()) continue;
+            String artist = item.path("uploader").asString("").strip();
+            artist = artist.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
+            if (artist.codePointCount(0, artist.length()) > 48) artist = artist.substring(0, artist.offsetByCodePoints(0, 48));
+            name = name.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
+            if (name.codePointCount(0, name.length()) > 55) name = name.substring(0, name.offsetByCodePoints(0, 54)) + "…";
+            boolean allowed = false;
+            String id = item.path("id").asString("");
+            if (id.matches("[0-9]+")) {
+                try {
+                    MediaLicense.downloadFilter(id, item.path("license").asString(""));
+                    allowed = true;
+                } catch (ExtractionException unavailable) {
+                    // Only offer the original page.
+                }
+            }
+            if (audioOnly && !allowed) continue;
+            tracks.add(new Track(url, name, artist, allowed));
+            if (tracks.size() == 5) break;
+        }
+        return tracks;
     }
 
     private synchronized List<List<Map<String, String>>> buttons(long chat, List<Track> tracks) {

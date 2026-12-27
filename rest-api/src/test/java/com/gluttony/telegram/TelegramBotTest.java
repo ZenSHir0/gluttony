@@ -448,6 +448,37 @@ class TelegramBotTest {
                     """));
             String cached = next("answerInlineQuery");
             assertTrue(cached.contains("audio_file_id") && cached.contains("cached-audio"));
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test
+    void slowInlineSearchReturnsCompleteLinesAndReusesRunningSearch() throws Exception {
+        var finish = new CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            calls.incrementAndGet();
+            var file = dir.resolve("track.txt");
+            Files.writeString(file, """
+                    {"id":"1","webpage_url":"https://soundcloud.com/one/test","title":"First","license":"cc-zero"}
+                    """ + "{\"id\":");
+            finish.await(12, TimeUnit.SECONDS);
+            Files.writeString(file, """
+                    "2","webpage_url":"https://soundcloud.com/two/test","title":"Second","license":"public-domain"}
+                    """, StandardOpenOption.APPEND);
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true, runner)) {
+            String input = """
+                    {"inline_query":{"id":"%s","from":{"id":42},"query":"same"}}
+                    """;
+            bot.dispatch(json.readTree(input.formatted("a")));
+            assertTrue(next("answerInlineQuery").contains("First"));
+            bot.dispatch(json.readTree(input.formatted("b")));
+            finish.countDown();
+            assertTrue(next("answerInlineQuery").contains("Second"));
+            assertEquals(1, calls.get());
+        } finally {
+            finish.countDown();
         }
     }
 

@@ -61,15 +61,19 @@ final class TelegramApi implements AutoCloseable {
         request("sendMessage", Map.of("chat_id", chat, "text", text, "reply_markup", Map.of("inline_keyboard", rows)));
     }
 
+    void inlineNotice(String id, String key) throws IOException {
+        request("answerInlineQuery", Map.of("inline_query_id", id, "results", List.of(),
+                "cache_time", 0, "is_personal", true, "next_offset", "",
+                "button", Map.of("text", com.gluttony.core.Messages.text(key), "start_parameter", "scsearch")));
+    }
+
     void inlineResults(String id, List<Map<String,Object>> results) throws IOException {
         if (results.isEmpty()) {
-            request("answerInlineQuery", Map.of("inline_query_id", id, "results", results,
-                    "cache_time", 1, "is_personal", true, "next_offset", "",
-                    "button", Map.of("text", com.gluttony.core.Messages.text("sc.inline.empty"), "start_parameter", "scsearch")));
+            inlineNotice(id, "sc.inline.empty");
             return;
         }
         request("answerInlineQuery", Map.of("inline_query_id", id, "results", results,
-                "cache_time", 15, "is_personal", true, "next_offset", ""));
+                "cache_time", 0, "is_personal", true, "next_offset", ""));
     }
 
     void answer(String callback, String notice) throws IOException {

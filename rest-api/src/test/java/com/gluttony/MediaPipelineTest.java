@@ -29,6 +29,18 @@ class MediaPipelineTest {
     }
 
     @Test
+    void preservesEmbeddedCoverWithoutSeparateThumbnail() throws Exception {
+        run("-f", "lavfi", "-i", "sine=frequency=550:duration=0.1",
+                "-f", "lavfi", "-i", "color=red:s=64x64:d=0.1",
+                "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:v", "mjpeg",
+                "-disposition:v", "attached_pic", "original.mp3");
+        var result = new Mp3Encoder(ffmpeg).encode(temp.resolve("original.mp3"), temp);
+        assertTrue(Files.isRegularFile(temp.resolve("cover.jpg")));
+        run("-i", result.toString(), "-map", "0:v:0", "-frames:v", "1", "restored.png");
+        assertEquals(320, javax.imageio.ImageIO.read(temp.resolve("restored.png").toFile()).getWidth());
+    }
+
+    @Test
     @EnabledIfSystemProperty(named = "test.ytdlp", matches = ".+")
     void reportsHttpFailureWithoutPrivateUrl() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
