@@ -32,6 +32,8 @@ public final class TelegramBot implements AutoCloseable {
     private final AudioRenames renames;
     private final Jobs jobs;
     private final long owner;
+    @Value("${gluttony.gateway.socket:}")
+    private String gatewaySocket = "";
     private final TelegramApi api;
     private final PublicDownloads downloads;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
@@ -70,7 +72,40 @@ public final class TelegramBot implements AutoCloseable {
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
         if (!open && owner <= 0) LOG.log(System.Logger.Level.WARNING, "Telegram setup mode: only /id is enabled");
-        threads.submit(this::poll);
+        if (gatewaySocket.isBlank()) threads.submit(this::poll);
+        else threads.submit(this::listenToGateway);
+    }
+
+    private void listenToGateway() {
+        var json = new tools.jackson.databind.ObjectMapper();
+        while (!threads.isShutdown()) {
+            try (var socket = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
+                socket.connect(java.net.UnixDomainSocketAddress.of(gatewaySocket));
+                var reader = new java.io.BufferedReader(java.nio.channels.Channels.newReader(socket,
+                        java.nio.charset.StandardCharsets.UTF_8));
+                for (String line; !threads.isShutdown() && (line = reader.readLine()) != null;) {
+                    dispatch(json.readTree(line));
+                }
+            } catch (IOException | RuntimeException e) {
+                if (threads.isShutdown()) return;
+                LOG.log(System.Logger.Level.DEBUG, "Waiting for Telegram gateway");
+            }
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private void dispatch(JsonNode update) {
+        try {
+            if (update.has("callback_query")) callback(update.path("callback_query"));
+            else handle(update.path("message"));
+        } catch (IOException | RuntimeException failedReply) {
+            LOG.log(System.Logger.Level.DEBUG, "Telegram reply failed");
+        }
     }
 
     private void poll() {
@@ -79,13 +114,7 @@ public final class TelegramBot implements AutoCloseable {
             try {
                 for (JsonNode update : api.updates(offset)) {
                     offset = update.path("update_id").asLong() + 1;
-                    try {
-                        if (update.has("callback_query")) callback(update.path("callback_query"));
-                        else handle(update.path("message"));
-                    } catch (IOException | RuntimeException failedReply) {
-                        if (threads.isShutdown()) return;
-                        LOG.log(System.Logger.Level.DEBUG, "Telegram reply failed");
-                    }
+                    dispatch(update);
                 }
             } catch (IOException | RuntimeException e) {
                 if (threads.isShutdown()) return;

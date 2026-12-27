@@ -203,3 +203,50 @@ UNCLASSIFIED означает, что известный шаблон ошибк
 Удалите только строку `include /etc/nginx/snippets/gluttony-downloads.conf;` из
 /etc/nginx/sites-available/ruccola через sudoedit. Проверьте конфигурацию и примените её
 командой `sudo /usr/sbin/nginx -t && sudo systemctl reload nginx`.
+
+## Управление из Telegram
+
+Включается отдельно. Сначала узнайте свой числовой ID командой /id в личном чате.
+После обычного деплоя выполните на Debian, заменив 123456789 своим ID:
+
+```bash
+sudo apt-get install -y python3
+sudo bash /opt/gluttony/deploy/admin/enable.sh 123456789
+sudo systemctl is-active gluttony-gateway gluttony
+```
+
+Команда переключает приём обновлений на отдельную службу и перезапускает Java.
+Используется прежний токен. Числовой ID владельца хранится в /etc/gluttony/admin.env.
+Вводите свой ID, доступ к панели получит именно этот аккаунт. Не пересылайте токен.
+После смены токена перезапустите обе службы. При новых деплоях шлюз обновляется автоматически.
+В обычном режиме без панели Java продолжает принимать обновления сама.
+
+* /admin показывает меню, /status показывает состояние systemd и число пользователей.
+* /stop останавливает основной сервис, /resume запускает, /restart перезапускает.
+  Подтверждение действительно две минуты. Через три секунды systemd принудительно
+  завершает оставшиеся процессы. Прерываются задания и истекают ссылки.
+  Шлюз продолжает принимать команды. Во время остановки обычные запросы не сохраняются.
+  После перезагрузки VPS или нового деплоя основной сервис запускается снова.
+* /users и /bans показывают по 20 записей. Для следующей страницы укажите номер.
+  /ban ID и /unban ID управляют будущими запросами. Бан не отзывает выданные ссылки.
+* /broadcast текст показывает предпросмотр. После подтверждения шлюз отправляет
+  до четырёх сообщений в секунду без владельца, заблокированных и отписавшихся.
+  /cancelbroadcast прерывает рассылку. Повторный запуск шлюза тоже прерывает её.
+  Пользователь может отписаться командой /unsubscribe и подписаться через /subscribe.
+* /var/lib/gluttonygw/users.db содержит только ID, username, время обращения и флаги
+  блокировки и подписки. Получатели появляются после первого обращения с включённым шлюзом.
+
+Если Telegram недоступен, выполните по SSH:
+```bash
+sudo systemctl restart gluttony-gateway gluttony
+sudo journalctl -u gluttony-gateway -u gluttony -n 50 --no-pager
+```
+
+Для возврата к прямому приёму обновлений Java без удаления базы:
+```bash
+sudo systemctl disable --now gluttony-gateway
+sudo systemctl stop gluttony-action@{start,stop,restart}.path
+sudo mv /etc/systemd/system/gluttony.service.d/gateway.conf /etc/gluttony/gateway.conf.disabled
+sudo systemctl daemon-reload
+sudo systemctl restart gluttony
+```

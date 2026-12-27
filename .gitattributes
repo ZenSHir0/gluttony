@@ -3,6 +3,7 @@
 #
 # Linux start script should use lf
 /gradlew        text eol=lf
+/deploy/admin/* text eol=lf
 /deploy/*.mount text eol=lf
 /deploy/*.service text eol=lf
 /deploy/*.conf text eol=lf

@@ -1,0 +1,29 @@
+[Unit]
+Description=Gluttony Telegram admin and update gateway
+After=network-online.target
+Wants=network-online.target gluttony-action@stop.path gluttony-action@start.path gluttony-action@restart.path
+
+[Service]
+User=gluttonygw
+Group=gluttonygw
+StateDirectory=gluttonygw
+StateDirectoryMode=0700
+RuntimeDirectory=gluttonygw
+RuntimeDirectoryMode=0750
+LoadCredential=telegram.token:/etc/gluttony/telegram.token
+EnvironmentFile=-/etc/gluttony/gluttony.env
+EnvironmentFile=/etc/gluttony/admin.env
+ExecStart=/usr/bin/python3 -I -B /opt/gluttony/deploy/admin/gateway.py
+Restart=always
+RestartSec=4
+TimeoutStopSec=4
+MemoryMax=96M
+CPUQuota=25%
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

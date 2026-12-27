@@ -57,7 +57,15 @@ install -m 644 gluttony.jar API.md /opt/gluttony/
 install -m 644 bot-messages.properties /opt/gluttony/bot-messages.properties.example
 install -m 755 bin/yt-dlp bin/ffmpeg /opt/gluttony/bin/
 install -m 644 deploy/{README.md,telegram.conf,gluttony.service,downloads.conf,quota.sh,var-lib-gluttonyquota-data.mount} /opt/gluttony/deploy/
+install -d -m 755 /opt/gluttony/deploy/admin
+install -m 644 deploy/admin/{enable.sh,gateway.py,gateway.conf,gluttony-gateway.service,gluttony-action@.service,gluttony-action@.path} /opt/gluttony/deploy/admin/
 install -m 644 deploy/gluttony.service /etc/systemd/system/
+if [[ -f /etc/systemd/system/gluttony.service.d/gateway.conf ]]; then
+    install -m 644 deploy/admin/{gluttony-gateway.service,gluttony-action@.service,gluttony-action@.path} /etc/systemd/system/
+    install -m 644 deploy/admin/gateway.conf /etc/systemd/system/gluttony.service.d/
+    systemctl daemon-reload
+    systemctl restart gluttony-gateway.service
+fi
 systemctl daemon-reload
 systemctl enable --now gluttony
 for attempt in {1..45}; do

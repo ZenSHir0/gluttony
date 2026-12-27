@@ -320,6 +320,33 @@ class TelegramBotTest {
         assertEquals(MessageBudget.Decision.WARN, budget.take());
     }
 
+    @Test
+    void gatewayForwardsOrdinaryUpdatesWithoutSecondPoller() throws Exception {
+        var path = Files.createTempFile("gw-", ".sock");
+        Files.delete(path);
+        try (var listener = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX);
+             var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            listener.bind(java.net.UnixDomainSocketAddress.of(path));
+            listener.configureBlocking(false);
+            org.springframework.test.util.ReflectionTestUtils.setField(bot, "gatewaySocket", path.toString());
+            bot.start();
+            java.nio.channels.SocketChannel channel = null;
+            for (int i = 0; i < 100 && channel == null; i++) {
+                channel = listener.accept();
+                if (channel == null) Thread.sleep(30);
+            }
+            assertNotNull(channel);
+            try (var client = channel) {
+                String line = "{\"message\":" + message(42, "private", "/id") + "}\n";
+                var bytes = java.nio.ByteBuffer.wrap(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                while (bytes.hasRemaining()) client.write(bytes);
+                assertTrue(next("sendMessage").contains("42"));
+            }
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
     private String next(String method) throws Exception {
         String request = requests.poll(8, TimeUnit.SECONDS);
         assertNotNull(request, method);

@@ -1,0 +1,11 @@
+[Unit]
+Description=Gluttony %i action
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f -- /run/gluttonygw/%i
+ExecStart=/usr/bin/systemctl --no-block %i gluttony.service
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/gluttonygw
+ProtectHome=yes
