@@ -12,6 +12,17 @@ public final class YouTubeExtractor extends MediaExtractor {
     }
 
     @Override
+    protected String requestedId(URI url) {
+        String path = url.getRawPath();
+        if (path.equals("/watch")) {
+            return java.util.Arrays.stream(url.getRawQuery().split("&"))
+                    .filter(part -> part.matches("v=[A-Za-z0-9_-]{11}"))
+                    .findFirst().orElseThrow().substring(2);
+        }
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    @Override
     public boolean accepts(Format format) { return format == Format.MP3 || format == Format.MP4; }
 
     @Override

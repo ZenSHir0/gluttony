@@ -12,7 +12,10 @@ record BundledTool(Path executable, String startupCheck) {
 
     BundledTool checkYtDlp() throws InterruptedException {
         try {
+            long started = System.nanoTime();
             verify("--ignore-config", "--version");
+            System.getLogger(BundledTool.class.getName()).log(System.Logger.Level.INFO,
+                    "timing ytDlpVersionMs=" + (System.nanoTime() - started) / 1_000_000);
             return new BundledTool(executable, "OK");
         } catch (IOException e) {
             System.getLogger(BundledTool.class.getName()).log(System.Logger.Level.WARNING,

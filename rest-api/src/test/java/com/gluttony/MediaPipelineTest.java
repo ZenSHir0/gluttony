@@ -55,8 +55,8 @@ class MediaPipelineTest {
     void refusesSilentMp4() throws Exception {
         run("-f", "lavfi", "-i", "color=s=64x64:d=0.5", "-c:v", "mpeg4", "silent.mp4");
         var extractor = new YouTubeExtractor((dir, args, phase) -> {
-            if (args.contains("--simulate")) Files.writeString(dir.resolve("track.txt"), "Youtube:abcd_123-45:cc0");
-            else Files.copy(temp.resolve("silent.mp4"), dir.resolve("video.mp4"));
+            assertFalse(args.contains("--simulate"));
+            Files.copy(temp.resolve("silent.mp4"), dir.resolve("video.mp4"));
         }, ffmpeg);
         var error = assertThrows(ExtractionException.class, () -> extractor.fetch(
                 URI.create("https://youtu.be/abcd_123-45"), temp, Format.MP4));
@@ -84,6 +84,13 @@ class MediaPipelineTest {
             int port = server.getAddress().getPort();
             var video = new YouTubeExtractor(local("Youtube", "abcd_123-45", port), ffmpeg);
             Path mp4 = video.extract(URI.create("https://youtu.be/abcd_123-45"), Files.createDirectory(temp.resolve("v")), Format.MP4);
+            assertEquals("abcd_123-45", Files.readString(temp.resolve("v/matched.txt")).strip());
+            assertEquals("Local title", Files.readString(temp.resolve("v/title.txt")).strip());
+            Path denied = Files.createDirectory(temp.resolve("denied"));
+            var restricted = new YouTubeExtractor(local("Youtube", "abcd_123-45", port, "unknown"), ffmpeg);
+            assertEquals(ExtractionException.Reason.TRACK_NOT_ALLOWED, assertThrows(ExtractionException.class,
+                    () -> restricted.extract(URI.create("https://www.youtube.com/watch?v=abcd_123-45"), denied, Format.MP4)).reason());
+            assertFalse(Files.exists(denied.resolve("video.mp4")));
             var audio = new SoundCloudExtractor(local("Soundcloud", "123", port), ffmpeg);
             Path dir = Files.createDirectory(temp.resolve("a"));
             Path source = audio.extract(URI.create("https://soundcloud.com/test/tone"), dir, Format.MP3);
@@ -105,14 +112,18 @@ class MediaPipelineTest {
     }
 
     private YtDlpRunner local(String key, String id, int port) {
+        return local(key, id, port, "cc0");
+    }
+
+    private YtDlpRunner local(String key, String id, int port, String license) {
         var real = YtDlpRunner.process(System.getProperty("test.ytdlp"));
         return (dir, args, failure) -> {
             Files.writeString(dir.resolve("fixture.json"), """
-                {"id":"%s","extractor":"%s","extractor_key":"%s","license":"cc0",
+                {"id":"%s","extractor":"%s","extractor_key":"%s","license":"%s",
                  "thumbnails":[{"url":"http://127.0.0.1:%d/art.jpg"}],"title":"Local title","artist":"Local artist","formats":[
                  {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"a","acodec":"aac","vcodec":"none"},
                  {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"v","acodec":"none","vcodec":"mpeg4"}]}
-                """.formatted(id, key, key, port, port, port));
+                """.formatted(id, key, key, license, port, port, port));
             var options = new ArrayList<>(args.subList(0, args.indexOf("--")));
             options.addAll(List.of("--load-info-json", "fixture.json"));
             real.run(dir, options, failure);

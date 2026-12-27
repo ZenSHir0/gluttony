@@ -159,6 +159,12 @@ class JobApiTest {
                     return;
                 }
                 if (args.getLast().contains("soundcloud")) assertEquals("https://api.soundcloud.com/tracks/123", args.getLast());
+                if (args.contains("matched.txt")) {
+                    assertTrue(args.contains("--no-simulate"));
+                    assertTrue(args.get(args.indexOf("--match-filter") + 1).contains("id=abcd_123-45 & license~="));
+                    Files.writeString(dir.resolve("title.txt"), "Sample Title");
+                    Files.writeString(dir.resolve("artist.txt"), "Sample Artist");
+                }
                 assertTrue(args.contains("--match-filter"));
                 Path wav = dir.resolve(args.get(args.indexOf("--output") + 1));
                 if (wav.toString().endsWith(".mp4")) {

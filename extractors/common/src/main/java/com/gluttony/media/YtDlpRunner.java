@@ -29,12 +29,17 @@ public interface YtDlpRunner {
                 builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             }
             String stage = failure == Reason.LOOKUP_FAILED ? "lookup" : "download";
+            if (args.contains("matched.txt")) stage = "single-pass";
+            long started = System.nanoTime();
             Process process;
             try {
                 process = builder.start();
             } catch (IOException e) {
                 throw failed(failure, stage, "not-started", "START_FAILED", e);
             }
+            System.getLogger(YtDlpRunner.class.getName()).log(System.Logger.Level.INFO,
+                    "timing job=" + directory.getFileName() + " stage=" + stage
+                    + " spawnMs=" + (System.nanoTime() - started) / 1_000_000);
             var diagnostics = new YtDlpDiagnostics();
             Thread reader = Thread.startVirtualThread(() -> diagnostics.drain(process.getErrorStream()));
             try {

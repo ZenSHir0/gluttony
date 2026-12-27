@@ -25,6 +25,8 @@ public abstract class MediaExtractor implements Extractor {
         this.trackPattern = Pattern.compile("(?i)" + Pattern.quote(key) + ":(" + idPattern + "):([^\\r\\n]*)");
     }
 
+    protected String requestedId(URI url) { return null; }
+
     protected List<String> artworkOptions() { return List.of(); }
 
     protected String downloadUrl(URI url, String id) {
@@ -37,8 +39,12 @@ public abstract class MediaExtractor implements Extractor {
     @Override
     public Path extract(URI url, Path workDir, Format format) throws IOException, InterruptedException {
         if (!supports(url) || !accepts(format)) throw new IllegalArgumentException("Invalid media request");
-        Path metadata = workDir.resolve("track.txt");
         long started = System.nanoTime();
+        String requested = requestedId(url);
+        if (requested != null) {
+            return download(workDir, format, url.toASCIIString(), MediaLicense.youtubeFilter(requested), started, true);
+        }
+        Path metadata = workDir.resolve("track.txt");
         runner.run(workDir, List.of("--skip-download", "--simulate", "--print",
                 "%(extractor_key)s:%(id)s:%(license)s",
                 "--print-to-file", "%(track,title|)s", "title.txt",
@@ -50,6 +56,11 @@ public abstract class MediaExtractor implements Extractor {
         String id = track.group(1);
         String license = track.group(2);
         String filter = MediaLicense.downloadFilter(id, license);
+        return download(workDir, format, downloadUrl(url, id), filter, started, false);
+    }
+
+    private Path download(Path workDir, Format format, String url, String filter, long started, boolean singlePass)
+            throws IOException, InterruptedException {
         boolean video = format == Format.MP4;
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");
         String selector = video
@@ -61,13 +72,23 @@ public abstract class MediaExtractor implements Extractor {
                 "--match-filter", filter, "--max-filesize", video ? "500M" : "200M",
                 "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString()));
         options.addAll(artworkOptions());
-        options.addAll(List.of("--", downloadUrl(url, id)));
+        if (singlePass) {
+            options.addAll(List.of("--no-simulate", "--print-to-file", "before_dl:%(id)s", "matched.txt",
+                    "--print-to-file", "before_dl:%(track,title|)s", "title.txt",
+                    "--print-to-file", "before_dl:%(artist,uploader|)s", "artist.txt"));
+        }
+        options.addAll(List.of("--", url));
         long downloading = System.nanoTime();
         runner.run(workDir, options, DOWNLOAD_FAILED);
         long downloaded = System.nanoTime();
         System.getLogger(MediaExtractor.class.getName()).log(System.Logger.Level.INFO,
-                "timing job=" + workDir.getFileName() + " lookupMs=" + (downloading - started) / 1_000_000
-                + " downloadMergeMs=" + (downloaded - downloading) / 1_000_000);
+                "timing job=" + workDir.getFileName() + (singlePass
+                ? " singlePassMs=" + (downloaded - started) / 1_000_000
+                : " lookupMs=" + (downloading - started) / 1_000_000
+                    + " downloadMergeMs=" + (downloaded - downloading) / 1_000_000));
+        // A filtered-out item exits successfully without reaching before_dl.
+        if (singlePass && !Files.exists(source) && !Files.exists(workDir.resolve("matched.txt")))
+            throw new ExtractionException(TRACK_NOT_ALLOWED);
         if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
         if (video) verifyStreams(source);
         return source;

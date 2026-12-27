@@ -11,6 +11,11 @@ public final class MediaLicense {
 
     private MediaLicense() {}
 
+    public static String youtubeFilter(String id) throws ExtractionException {
+        if (!id.matches("[A-Za-z0-9_-]{11}")) throw new ExtractionException(ExtractionException.Reason.INVALID_TRACK);
+        return "extractor_key=Youtube & id=" + id + " & license~='(?i)^" + LABEL + "$'";
+    }
+
     public static String downloadFilter(String id, String license) throws ExtractionException {
         if (license == null || !FIELD.matcher(license).matches()) throw new ExtractionException(TRACK_NOT_ALLOWED);
         if (!id.matches("[A-Za-z0-9_-]+")) throw new ExtractionException(ExtractionException.Reason.INVALID_TRACK);
