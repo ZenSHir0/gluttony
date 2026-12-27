@@ -41,7 +41,7 @@ public interface YtDlpRunner {
                     "timing job=" + directory.getFileName() + " stage=" + stage
                     + " spawnMs=" + (System.nanoTime() - started) / 1_000_000);
             var diagnostics = new YtDlpDiagnostics();
-            Thread reader = Thread.startVirtualThread(() -> diagnostics.drain(process.getErrorStream()));
+            Thread reader = Thread.ofPlatform().daemon().name("yt-dlp-stderr").start(() -> diagnostics.drain(process.getErrorStream()));
             try {
                 if (!process.waitFor(failure == Reason.LOOKUP_FAILED ? 45 : 300, TimeUnit.SECONDS)) {
                     throw failed(Reason.TIMEOUT, stage, "timeout", "TIME_LIMIT", null);

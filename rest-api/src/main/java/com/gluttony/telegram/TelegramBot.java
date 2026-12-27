@@ -34,6 +34,7 @@ public final class TelegramBot implements AutoCloseable {
     private final long owner;
     @Value("${gluttony.gateway.socket:}")
     private String gatewaySocket = "";
+    private volatile Thread gatewayReader;
     private final TelegramApi api;
     private final PublicDownloads downloads;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
@@ -73,7 +74,8 @@ public final class TelegramBot implements AutoCloseable {
     public void start() {
         if (!open && owner <= 0) LOG.log(System.Logger.Level.WARNING, "Telegram setup mode: only /id is enabled");
         if (gatewaySocket.isBlank()) threads.submit(this::poll);
-        else threads.submit(this::listenToGateway);
+        // Java 21 can pin the only virtual-thread carrier while reading an idle Unix socket.
+        else gatewayReader = Thread.ofPlatform().daemon().name("telegram-gateway").start(this::listenToGateway);
     }
 
     private void listenToGateway() {
@@ -234,6 +236,10 @@ public final class TelegramBot implements AutoCloseable {
             }
         } catch (IllegalArgumentException e) {
             api.text(id, text("invalid"));
+        } catch (SharedRequests.Duplicate e) {
+            api.text(id, text("busy.duplicate"));
+        } catch (SharedRequests.ChatFull e) {
+            api.text(id, text("busy.chat"));
         } catch (RejectedExecutionException e) {
             api.text(id, text("busy"));
         } finally {
@@ -245,6 +251,7 @@ public final class TelegramBot implements AutoCloseable {
         boolean youtube = url.getHost().matches("(?i)(?:(?:www|m|music)[.])?youtube[.]com|youtu[.]be");
         UUID job = work.job;
         long started = System.nanoTime();
+        LOG.log(System.Logger.Level.INFO, "timing job=" + job + " stage=delivery-start");
         long notice = 0;
         try {
             try {
@@ -331,6 +338,8 @@ public final class TelegramBot implements AutoCloseable {
                 }
             }
         } finally {
+            if (open) shared.leave(work, chat);
+            else slots.release();
             try {
                 LOG.log(System.Logger.Level.INFO, "timing job=" + job
                         + " totalMs=" + (System.nanoTime() - started) / 1_000_000);
@@ -338,8 +347,6 @@ public final class TelegramBot implements AutoCloseable {
             } catch (IOException | RuntimeException ignored) {
                 LOG.log(System.Logger.Level.DEBUG, "Could not remove progress notice");
             }
-            if (open) shared.leave(work, chat);
-            else slots.release();
         }
     }
 
@@ -357,6 +364,7 @@ public final class TelegramBot implements AutoCloseable {
 
     public void close() {
         threads.shutdownNow();
+        if (gatewayReader != null) gatewayReader.interrupt();
         api.close();
         threads.close();
     }

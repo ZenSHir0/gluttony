@@ -226,10 +226,10 @@ class TelegramBotTest {
         var queue = new SharedRequests();
         var first = queue.join(jobs, URI.create("https://fixture.test/one"), null, 1);
         assertSame(first, queue.join(jobs, URI.create("https://fixture.test/one"), null, 2));
-        assertThrows(RejectedExecutionException.class,
+        assertThrows(SharedRequests.Duplicate.class,
                 () -> queue.join(jobs, URI.create("https://fixture.test/one"), null, 1));
         queue.join(jobs, URI.create("https://fixture.test/two"), null, 1);
-        assertThrows(RejectedExecutionException.class,
+        assertThrows(SharedRequests.ChatFull.class,
                 () -> queue.join(jobs, URI.create("https://fixture.test/three"), null, 1));
         for (int i = 0; i < 14; i++)
             queue.join(jobs, URI.create("https://fixture.test/item" + i), null, 100 + i);
@@ -341,6 +341,12 @@ class TelegramBotTest {
                 var bytes = java.nio.ByteBuffer.wrap(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 while (bytes.hasRemaining()) client.write(bytes);
                 assertTrue(next("sendMessage").contains("42"));
+                // Keep the gateway idle: delivery must run without a second incoming update.
+                String link = "{\"message\":" + message(42, "private", "https://audio.test/one") + "}\n";
+                bytes = java.nio.ByteBuffer.wrap(link.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                while (bytes.hasRemaining()) client.write(bytes);
+                assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("accepted")));
+                assertTrue(next("sendAudio").contains("audio/mpeg"));
             }
         } finally {
             Files.deleteIfExists(path);

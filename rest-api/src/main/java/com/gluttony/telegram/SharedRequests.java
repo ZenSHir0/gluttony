@@ -8,6 +8,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class SharedRequests {
+    static final class Duplicate extends RejectedExecutionException {}
+    static final class ChatFull extends RejectedExecutionException {}
     private record Key(URI url, Format format) {}
     static final class Work {
         final UUID job;
@@ -33,7 +35,6 @@ final class SharedRequests {
     }
 
     synchronized Work join(Jobs jobs, URI url, Format format, long chat) {
-        if (pending.getOrDefault(chat, 0) >= 2 || total >= 512) throw new RejectedExecutionException();
         long now = System.nanoTime();
         tasks.values().removeIf(w -> w.waiting.isEmpty() && now - w.lastUse > TimeUnit.MINUTES.toNanos(5));
         // Instagram ignores share parameters, including img_index, and fetches the whole post.
@@ -46,6 +47,9 @@ final class SharedRequests {
         }
         Key key = new Key(url, format);
         Work work = tasks.get(key);
+        if (work != null && work.waiting.contains(chat)) throw new Duplicate();
+        if (pending.getOrDefault(chat, 0) >= 2) throw new ChatFull();
+        if (total >= 512) throw new RejectedExecutionException();
         if (work != null && work.waiting.isEmpty()) {
             try {
                 if (jobs.status(work.job).state() != Jobs.State.READY) work = null;
@@ -66,7 +70,7 @@ final class SharedRequests {
             }
             active++;
         }
-        if (!work.waiting.add(chat)) throw new RejectedExecutionException();
+        work.waiting.add(chat);
         pending.merge(chat, 1, Integer::sum);
         total++;
         return work;
