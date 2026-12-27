@@ -75,6 +75,11 @@ public abstract class MediaExtractor implements Extractor {
                 "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString()));
         options.addAll(artworkOptions());
         if (singlePass) {
+            if (video) {
+                options.addAll(List.of("--check-formats",
+                        "--print-to-file", "pre_process:%(id)s", "resolved.txt",
+                        "--print-to-file", "before_dl:%(format_id)s", "selected.txt"));
+            }
             options.addAll(List.of("--no-simulate", "--print-to-file", "before_dl:%(id)s", "matched.txt",
                     "--print-to-file", "before_dl:%(track,title|)s", "title.txt",
                     "--print-to-file", "before_dl:%(artist,uploader|)s", "artist.txt"));

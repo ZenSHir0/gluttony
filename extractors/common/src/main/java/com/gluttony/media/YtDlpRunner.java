@@ -4,6 +4,7 @@ import com.gluttony.core.ExtractionException;
 import com.gluttony.core.ExtractionException.Reason;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -49,6 +50,10 @@ public interface YtDlpRunner {
                 if (process.exitValue() != 0) {
                     reader.join(2000);
                     String reason = reader.isAlive() ? "STDERR_PENDING" : diagnostics.reason();
+                    if (args.contains("--check-formats")) {
+                        stage = Files.exists(directory.resolve("matched.txt")) ? "media-transfer"
+                                : Files.exists(directory.resolve("resolved.txt")) ? "format-selection" : "metadata";
+                    }
                     throw failed(failure, stage, Integer.toString(process.exitValue()), reason, null);
                 }
             } finally {
@@ -56,8 +61,20 @@ public interface YtDlpRunner {
                     process.descendants().forEach(ProcessHandle::destroyForcibly);
                     process.destroyForcibly().waitFor();
                 }
+                if (args.contains("--check-formats")) logFormat(directory);
             }
         };
+    }
+
+    private static void logFormat(Path directory) {
+        try (var stream = Files.newInputStream(directory.resolve("selected.txt"))) {
+            String format = new String(stream.readNBytes(64), java.nio.charset.StandardCharsets.US_ASCII).strip();
+            if (format.matches("[0-9]{1,6}([+][0-9]{1,6})?"))
+                System.getLogger(YtDlpRunner.class.getName()).log(System.Logger.Level.INFO,
+                        "timing job=" + directory.getFileName() + " selectedFormat=" + format);
+        } catch (IOException ignored) {
+            // No selected format if the request failed before before_dl.
+        }
     }
 
     private static ExtractionException failed(Reason failure, String stage, String exit, String reason, IOException cause) {

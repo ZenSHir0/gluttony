@@ -70,6 +70,13 @@ class MediaPipelineTest {
         run("-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", "tone.m4a");
         run("-f", "lavfi", "-i", "color=c=red:s=640x640", "-frames:v", "1", "art.jpg");
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var refusals = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/unavailable.mp4", exchange -> {
+            try (exchange) {
+                refusals.incrementAndGet();
+                exchange.sendResponseHeaders(403, -1);
+            }
+        });
         for (String file : List.of("picture.mp4", "tone.m4a", "art.jpg")) {
             byte[] data = Files.readAllBytes(temp.resolve(file));
             server.createContext("/" + file, exchange -> {
@@ -84,6 +91,9 @@ class MediaPipelineTest {
             int port = server.getAddress().getPort();
             var video = new YouTubeExtractor(local("Youtube", "abcd_123-45", port), ffmpeg);
             Path mp4 = video.extract(URI.create("https://youtu.be/abcd_123-45"), Files.createDirectory(temp.resolve("v")), Format.MP4);
+            assertTrue(refusals.get() > 0);
+            assertEquals("136+140", Files.readString(temp.resolve("v/selected.txt")).strip());
+            assertTrue(Files.exists(temp.resolve("v/resolved.txt")));
             assertEquals("abcd_123-45", Files.readString(temp.resolve("v/matched.txt")).strip());
             assertEquals("Local title", Files.readString(temp.resolve("v/title.txt")).strip());
             Path denied = Files.createDirectory(temp.resolve("denied"));
@@ -145,9 +155,10 @@ class MediaPipelineTest {
             Files.writeString(dir.resolve("fixture.json"), """
                 {"id":"%s","extractor":"%s","extractor_key":"%s","license":"%s",
                  "thumbnails":[{"url":"http://127.0.0.1:%d/art.jpg"}],"title":"Local title","artist":"Local artist","formats":[
-                 {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"a","acodec":"aac","vcodec":"none"},
-                 {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"v","acodec":"none","vcodec":"mpeg4"}]}
-                """.formatted(id, key, key, license, port, port, port));
+                 {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"140","acodec":"aac","vcodec":"none"},
+                 {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"136","height":720,"acodec":"none","vcodec":"mpeg4"},
+                 {"url":"http://127.0.0.1:%d/unavailable.mp4","ext":"mp4","format_id":"137","height":1080,"acodec":"none","vcodec":"mpeg4"}]}
+                """.formatted(id, key, key, license, port, port, port, port));
             var options = new ArrayList<>(args.subList(0, args.indexOf("--")));
             options.addAll(List.of("--load-info-json", "fixture.json"));
             real.run(dir, options, failure);
