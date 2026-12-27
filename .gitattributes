@@ -3,6 +3,7 @@
 #
 # Linux start script should use lf
 /gradlew        text eol=lf
+/deploy/*.mount text eol=lf
 /deploy/*.service text eol=lf
 /deploy/*.conf text eol=lf
 /deploy/*.sh text eol=lf
@@ -12,4 +13,3 @@
 
 # Binary files should be left untouched
 *.jar           binary
-

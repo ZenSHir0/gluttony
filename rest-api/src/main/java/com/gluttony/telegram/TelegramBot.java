@@ -195,7 +195,7 @@ public final class TelegramBot implements AutoCloseable {
                 switch (status.state()) {
                     case QUEUED, RUNNING -> Thread.sleep(250);
                     case FAILED -> {
-                        api.text(chat, text("error." + status.error()));
+                        api.text(chat, text("BUSY".equals(status.error()) ? "busy" : "error." + status.error()));
                         return;
                     }
                     case READY -> {

@@ -45,6 +45,7 @@ public final class Jobs implements AutoCloseable {
     private final Mp3Encoder encoder;
     private final TempStorage storage;
     private final Duration ttl;
+    private final ResourceGuard resources = ResourceGuard.configured();
 
     public Jobs(ExtractorRegistry registry, Mp3Encoder encoder, TempStorage storage, int threads, Duration ttl) {
         this.registry = registry;
@@ -59,6 +60,7 @@ public final class Jobs implements AutoCloseable {
         Format format = requested == null ? extractor.defaultFormat(url) : requested;
         if (format != null && !extractor.accepts(url, format)) throw new IllegalArgumentException("Unsupported format");
         if (entries.size() >= 512) throw new RejectedExecutionException("Too many retained jobs");
+        resources.check(format);
         UUID id = UUID.randomUUID();
         Status status = new Status(id, State.QUEUED, format);
         entries.put(id, new Entry(status, null, Instant.MAX));
@@ -75,9 +77,9 @@ public final class Jobs implements AutoCloseable {
     private void run(UUID id, Extractor extractor, URI url, Format format, long submitted) {
         long started = System.nanoTime();
         entries.put(id, new Entry(new Status(id, State.RUNNING, format), null, Instant.MAX));
-        try {
+        try (var reservation = resources.reserve(format)) {
             Path dir = storage.create(id);
-            if (Files.getFileStore(dir).getUsableSpace() < 2L * 1024 * 1024 * 1024)
+            if (!resources.enabled() && Files.getFileStore(dir).getUsableSpace() < 2L * 1024 * 1024 * 1024)
                 throw new ExtractionException(ExtractionException.Reason.LOW_DISK);
             var source = extractor.fetch(url, dir, format);
             long fetched = System.nanoTime();
@@ -88,6 +90,8 @@ public final class Jobs implements AutoCloseable {
                     + " queueMs=" + (started - submitted) / 1_000_000 + " fetchMs=" + (fetched - started) / 1_000_000
                     + " processingMs=" + (System.nanoTime() - fetched) / 1_000_000 + " bytes=" + Files.size(result));
             entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.post()));
+        } catch (ResourceGuard.Busy e) {
+            entries.put(id, new Entry(new Status(id, State.FAILED, format, "BUSY"), null, Instant.now().plus(ttl)));
         } catch (Exception e) {
             try {
                 storage.delete(id);

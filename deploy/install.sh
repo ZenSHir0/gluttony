@@ -48,11 +48,15 @@ if [[ ! -x /usr/lib/jvm/java-21-openjdk-amd64/bin/java || ! -x /usr/bin/curl || 
 fi
 /usr/lib/jvm/java-21-openjdk-amd64/bin/java -version
 install -d -m 755 /opt/gluttony/{bin,deploy} /etc/nginx/snippets
+bash deploy/quota.sh install
+if [[ -f /etc/systemd/system/gluttony.service ]]; then
+    cp -a /etc/systemd/system/gluttony.service "$backup/"
+fi
 if systemctl is-active --quiet gluttony; then systemctl stop gluttony; fi
 install -m 644 gluttony.jar API.md /opt/gluttony/
 install -m 644 bot-messages.properties /opt/gluttony/bot-messages.properties.example
 install -m 755 bin/yt-dlp bin/ffmpeg /opt/gluttony/bin/
-install -m 644 deploy/{README.md,telegram.conf,gluttony.service,downloads.conf} /opt/gluttony/deploy/
+install -m 644 deploy/{README.md,telegram.conf,gluttony.service,downloads.conf,quota.sh,var-lib-gluttonyquota-data.mount} /opt/gluttony/deploy/
 install -m 644 deploy/gluttony.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now gluttony

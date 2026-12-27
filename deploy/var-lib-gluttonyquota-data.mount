@@ -1,0 +1,10 @@
+[Unit]
+Description=Gluttony disposable media volume
+RequiresMountsFor=/var/lib/gluttonyquota/media.img
+
+[Mount]
+What=/var/lib/gluttonyquota/media.img
+Where=/var/lib/gluttonyquota/data
+Type=ext4
+Options=loop,nodev,nosuid,nodiscard
+DirectoryMode=0700

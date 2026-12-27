@@ -1,19 +1,21 @@
 [Unit]
 Description=Gluttony media service
 Wants=network-online.target
-After=network-online.target
+BindsTo=var-lib-gluttonyquota-data.mount
+After=network-online.target var-lib-gluttonyquota-data.mount
 
 [Service]
 Type=simple
 DynamicUser=yes
 WorkingDirectory=/opt/gluttony
-CacheDirectory=gluttony
-CacheDirectoryMode=0700
-Environment=HOME=/var/cache/gluttony
-Environment=XDG_CACHE_HOME=/var/cache/gluttony
-Environment=TMPDIR=/tmp
+BindPaths=/var/lib/gluttonyquota/data/work:/run/gluttonywork
+ReadWritePaths=/run/gluttonywork
+ExecStartPre=+/bin/bash /opt/gluttony/deploy/quota.sh clean
+Environment=HOME=/run/gluttonywork
+Environment=XDG_CACHE_HOME=/run/gluttonywork
+Environment=TMPDIR=/run/gluttonywork
 Environment=GLUTTONY_PUBLICORIGIN=https://ruccola.site
-ExecStart=/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx256m -Djava.io.tmpdir=/var/cache/gluttony -jar /opt/gluttony/gluttony.jar
+ExecStart=/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx256m -Dgluttony.quota=true -Djava.io.tmpdir=/run/gluttonywork -jar /opt/gluttony/gluttony.jar
 MemoryHigh=640M
 MemoryMax=800M
 CPUQuota=100%

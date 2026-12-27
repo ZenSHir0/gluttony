@@ -167,7 +167,7 @@ val distribution = tasks.register<Tar>("distribution") {
     from(tasks.named<BootJar>("bootJar")) { rename { "gluttony.jar" } }
     if (targetPlatform.startsWith("linux-")) {
         from(rootProject.file("deploy")) {
-            include("gluttony.service", "telegram.conf", "README.md", "install.sh", "downloads.conf")
+            include("gluttony.service", "telegram.conf", "README.md", "install.sh", "downloads.conf", "quota.sh", "var-lib-gluttonyquota-data.mount")
             into("deploy")
         }
         from(rootProject.file("API.md"))
