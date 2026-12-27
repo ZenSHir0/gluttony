@@ -77,7 +77,7 @@ class TelegramBotTest {
         server.start();
         storage = new TempStorage();
         Extractor fixture = new Extractor() {
-            public boolean supports(URI url) { return url.getHost().equals("fixture.test"); }
+            public boolean supports(URI url) { return url.getHost().equals("fixture.test") || url.getHost().equals("youtu.be"); }
             public Format defaultFormat() { return Format.ZIP; }
             public Format defaultFormat(URI url) { return url.getPath().startsWith("/big") ? Format.MP4 : Format.ZIP; }
             public boolean accepts(Format format) { return format == Format.MP4 || format == Format.ZIP; }
@@ -517,6 +517,15 @@ class TelegramBotTest {
             String big = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
             assertTrue(big.contains("https://ruccola.site/d/") && big.contains("inline_keyboard"));
             assertFalse(big.contains("sendDocument"));
+        }
+    }
+
+    @Test
+    void largeYouTubeVideoGetsLinkWithoutReencoding() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, "https://ruccola.site"))) {
+            bot.handle(message(42, "private", "https://youtu.be/big-valid"));
+            next("sendMessage");
+            assertTrue(next("sendMessage").contains("https://ruccola.site/d/"));
         }
     }
 

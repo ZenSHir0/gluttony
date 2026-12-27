@@ -59,14 +59,16 @@ public abstract class MediaExtractor implements Extractor {
         return download(workDir, format, downloadUrl(url, id), filter, started, false);
     }
 
+    protected String videoSelector() {
+        return "bestvideo[ext=mp4][vcodec^=avc][width<=1920][height<=1920][fps<=60][vbr<=5000]+bestaudio[ext=m4a]/"
+                + "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]";
+    }
+
     private Path download(Path workDir, Format format, String url, String filter, long started, boolean singlePass)
             throws IOException, InterruptedException {
         boolean video = format == Format.MP4;
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");
-        String selector = video
-                ? "bestvideo[ext=mp4][vcodec^=avc][width<=1920][height<=1920][fps<=60][vbr<=5000]+bestaudio[ext=m4a]/"
-                    + "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
-                : "bestaudio/best";
+        String selector = video ? videoSelector() : "bestaudio/best";
         var options = new java.util.ArrayList<>(List.of("--ffmpeg-location", ffmpeg, "--format", selector,
                 "--merge-output-format", "mp4",
                 "--match-filter", filter, "--max-filesize", video ? "500M" : "200M",
@@ -90,6 +92,8 @@ public abstract class MediaExtractor implements Extractor {
         if (singlePass && !Files.exists(source) && !Files.exists(workDir.resolve("matched.txt")))
             throw new ExtractionException(TRACK_NOT_ALLOWED);
         if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
+        if (singlePass && video && Files.size(source) > 500L * 1024 * 1024)
+            throw new ExtractionException(TOO_LARGE);
         if (video) verifyStreams(source);
         return source;
     }

@@ -11,6 +11,26 @@ public final class YouTubeExtractor extends MediaExtractor {
         super(runner, ffmpeg, "Youtube", "[A-Za-z0-9_-]{11}");
     }
 
+    private static String sizeLimit(int mib) {
+        // Some streams only report an estimate. Keep streams with no size under the runtime cap.
+        return "[filesize<=?" + mib + "M][filesize_approx<=?" + mib + "M]";
+    }
+
+    @Override
+    protected String videoSelector() {
+        // Filter before yt-dlp ranks formats. Leave 5 MiB for MP4 muxing overhead.
+        var choices = new java.util.ArrayList<String>();
+        for (String video : java.util.List.of(
+                "bestvideo[ext=mp4][vcodec^=avc][width<=1920][height<=1920][fps<=60][vbr<=5000]",
+                "bestvideo[ext=mp4][vcodec^=avc]", "bestvideo[ext=mp4]")) {
+            for (int audio : new int[]{55, 105, 205, 15}) {
+                choices.add(video + sizeLimit(495 - audio) + "+bestaudio[ext=m4a]" + sizeLimit(audio));
+            }
+        }
+        choices.add("best[ext=mp4][acodec!=none]" + sizeLimit(495));
+        return String.join("/", choices);
+    }
+
     @Override
     protected String requestedId(URI url) {
         String path = url.getRawPath();

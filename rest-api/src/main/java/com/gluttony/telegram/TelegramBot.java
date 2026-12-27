@@ -198,7 +198,7 @@ public final class TelegramBot implements AutoCloseable {
             if (url == null) throw new IllegalArgumentException("No supported link");
             var work = open ? shared.join(jobs, url, format, id) : new SharedRequests.Work(jobs.submit(url, format).id());
             try {
-                threads.submit(() -> deliver(work, id));
+                threads.submit(() -> deliver(work, id, url));
                 scheduled = true;
             } finally {
                 if (!scheduled && open) shared.leave(work, id);
@@ -212,7 +212,8 @@ public final class TelegramBot implements AutoCloseable {
         }
     }
 
-    private void deliver(SharedRequests.Work work, long chat) {
+    private void deliver(SharedRequests.Work work, long chat, URI url) {
+        boolean youtube = url.getHost().matches("(?i)(?:(?:www|m|music)[.])?youtube[.]com|youtu[.]be");
         UUID job = work.job;
         long started = System.nanoTime();
         long notice = 0;
@@ -260,6 +261,10 @@ public final class TelegramBot implements AutoCloseable {
                                         work.cached = api.album(chat, path, caption);
                                     } else if (status.format() != Format.MP3 && status.format() != Format.MP4) {
                                         throw new IOException("Unexpected Telegram format");
+                                    } else if (youtube && status.format() == Format.MP4 && downloads.enabled()
+                                            && Files.size(path) > 49_000_000L) {
+                                        work.linkSize = Files.size(path);
+                                        sendLink(chat, job, work.linkSize);
                                     } else if (status.format() == Format.MP3 && Files.size(path) > 50_000_000L) {
                                         sendLink(chat, job, Files.size(path));
                                     } else {
