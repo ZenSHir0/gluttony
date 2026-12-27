@@ -74,6 +74,13 @@ public final class Jobs implements AutoCloseable {
         }
     }
 
+    public <T> Future<T> lookup(Callable<T> action) {
+        return workers.submit(() -> {
+            resources.check(Format.MP3);
+            return action.call();
+        });
+    }
+
     public synchronized Status submit(URI url, Format requested) {
         Extractor extractor = registry.resolve(url);
         Format format = requested == null ? extractor.defaultFormat(url) : requested;

@@ -201,6 +201,7 @@ dependencies {
     implementation(platform("org.springframework.boot:spring-boot-dependencies:4.1.1"))
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation(project(":core-api"))
+    implementation(project(":license-policy"))
     implementation(project(":job-orchestrator"))
     implementation(project(":extractors:extractor-soundcloud"))
     implementation(project(":extractors:common"))

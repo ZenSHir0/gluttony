@@ -156,7 +156,7 @@ class TelegramBotTest {
             return new java.io.ByteArrayInputStream(new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0});
         }, Format.ZIP);
         var audio = new Extractor() {
-            public boolean supports(URI url) { return "audio.test".equals(url.getHost()); }
+            public boolean supports(URI url) { return "audio.test".equals(url.getHost()) || "soundcloud.com".equals(url.getHost()); }
             public Format defaultFormat() { return Format.MP3; }
             public Path extract(URI url, Path dir, Format format) throws IOException {
                 Files.writeString(dir.resolve("title.txt"), "Old");
@@ -368,6 +368,37 @@ class TelegramBotTest {
             }
         } finally {
             Files.deleteIfExists(path);
+        }
+    }
+
+    @Test
+    void searchesSoundCloudAndDownloadsOnlyForOriginalChat() throws Exception {
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            assertTrue(args.contains("--flat-playlist") && args.contains("--skip-download"));
+            assertEquals("scsearch5:тест --version", args.getLast());
+            Files.writeString(dir.resolve("track.txt"), """
+                    {"id":"1","webpage_url":"https://soundcloud.com/one/test","title":"One","uploader":"Alice","license":"cc-zero"}
+                    {"id":"2","webpage_url":"https://soundcloud.com/two/test","title":"Two","license":"NA"}
+                    {"id":"3","webpage_url":"https://other.example/one/test","title":"Three","license":"cc0"}
+                    """);
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true, runner)) {
+            bot.handle(message(42, "private", "/scsearch"));
+            assertTrue(next("sendMessage").contains("/scsearch"));
+            bot.handle(message(42, "private", "/scsearch тест --version"));
+            next("sendMessage");
+            String sent = next("sendMessage");
+            var rows = json.readTree(sent.substring(sent.indexOf('{'))).path("reply_markup").path("inline_keyboard");
+            assertEquals(2, rows.size());
+            assertTrue(rows.get(0).get(0).path("text").asString().contains("Alice — One"));
+            assertEquals("https://soundcloud.com/two/test", rows.get(1).get(0).path("url").asString());
+            var key = rows.get(0).get(0).path("callback_data").asString();
+            bot.callback(((tools.jackson.databind.node.ObjectNode) renameClick(43, 88)).put("data", key));
+            assertTrue(next("answerCallbackQuery").contains("/scsearch"));
+            bot.callback(((tools.jackson.databind.node.ObjectNode) renameClick(42, 88)).put("data", key));
+            next("answerCallbackQuery");
+            next("sendMessage");
+            assertTrue(next("sendAudio").contains("rename"));
         }
     }
 

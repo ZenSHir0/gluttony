@@ -39,13 +39,14 @@ public final class TelegramBot implements AutoCloseable {
     private final PublicDownloads downloads;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore slots = new Semaphore(4);
+    private final SoundCloudSearch search;
 
     @Autowired
     public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
                        @Value("${gluttony.telegram.tokenfile:}") String tokenFile,
                        @Value("${gluttony.telegram.open:true}") boolean open,
-                       PublicDownloads downloads, Mp3Encoder encoder) throws IOException {
-        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads, open);
+                       PublicDownloads downloads, Mp3Encoder encoder, com.gluttony.media.YtDlpRunner runner) throws IOException {
+        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads, open, runner);
     }
 
     private static TelegramApi connect(String file, String ffmpeg) throws IOException {
@@ -61,6 +62,12 @@ public final class TelegramBot implements AutoCloseable {
     }
 
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open) {
+        this(jobs, owner, api, downloads, open, null);
+    }
+
+    TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open,
+                com.gluttony.media.YtDlpRunner runner) {
+        this.search = new SoundCloudSearch(runner, jobs, api);
         this.open = open;
         this.renames = new AudioRenames(jobs, api);
         this.jobs = jobs;
@@ -147,6 +154,15 @@ public final class TelegramBot implements AutoCloseable {
             return;
         }
         String data = query.path("data").asString("");
+        if (data.startsWith("sc:")) {
+            URI track = search.resolve(id, data);
+            api.answer(callbackId, track == null ? text("sc.expired") : null);
+            if (track != null) {
+                renames.cancelPending(id);
+                schedule(id, track, Format.MP3);
+            }
+            return;
+        }
         if (data.equals("rename")) {
             renames.begin(id, number, callbackId);
             return;
@@ -204,6 +220,11 @@ public final class TelegramBot implements AutoCloseable {
             return;
         }
         String command = text.split("(?U)\\s+", 2)[0];
+        if (command.matches("(?i)/scsearch(?:@[a-z0-9_]+)?")) {
+            renames.cancelPending(id);
+            search.start(id, text.substring(command.length()).strip(), threads);
+            return;
+        }
         Format format = switch (command) {
             case "/mp3" -> Format.MP3;
             case "/mp4" -> Format.MP4;
@@ -220,6 +241,10 @@ public final class TelegramBot implements AutoCloseable {
             api.menu(id, 0, text.equals("/help") ? "help" : "home", message.path("from").path("first_name").asString(""));
             return;
         }
+        schedule(id, url, format);
+    }
+
+    private void schedule(long id, URI url, Format format) throws IOException {
         if (!open && !slots.tryAcquire()) {
             api.text(id, text("busy"));
             return;

@@ -38,6 +38,10 @@ final class TelegramApi implements AutoCloseable {
         request(message > 0 ? "editMessageText" : "sendMessage", BotMenu.screen(chat, message, page, name));
     }
 
+    void tracks(long chat, String text, List<List<Map<String, String>>> rows) throws IOException {
+        request("sendMessage", Map.of("chat_id", chat, "text", text, "reply_markup", Map.of("inline_keyboard", rows)));
+    }
+
     void answer(String callback, String notice) throws IOException {
         request("answerCallbackQuery", notice == null ? Map.of("callback_query_id", callback)
                 : Map.of("callback_query_id", callback, "text", notice));
