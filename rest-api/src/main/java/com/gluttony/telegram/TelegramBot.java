@@ -34,6 +34,8 @@ public final class TelegramBot implements AutoCloseable {
     private final long owner;
     @Value("${gluttony.gateway.socket:}")
     private String gatewaySocket = "";
+    @Value("${gluttony.admin.id:0}")
+    private long adminId;
     private volatile Thread gatewayReader;
     private final TelegramApi api;
     private final PublicDownloads downloads;
@@ -81,6 +83,13 @@ public final class TelegramBot implements AutoCloseable {
 
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
+        threads.submit(() -> {
+            try {
+                api.registerCommands(!gatewaySocket.isBlank(), adminId, !open && owner <= 0);
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not register Telegram commands");
+            }
+        });
         if (!open && owner <= 0) LOG.log(System.Logger.Level.WARNING, "Telegram setup mode: only /id is enabled");
         if (gatewaySocket.isBlank()) threads.submit(this::poll);
         // Java 21 can pin the only virtual-thread carrier while reading an idle Unix socket.
@@ -242,6 +251,10 @@ public final class TelegramBot implements AutoCloseable {
         URI url = command.equals("/zip") || command.equals("/json") ? null : firstLink(message, raw, format);
         if (url != null) renames.cancelPending(id);
         if (url == null && renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
+        if (text.equals("/mp3") || text.equals("/mp4") || text.equals("/cancel")) {
+            api.text(id, text("command." + text.substring(1) + (text.equals("/cancel") ? ".idle" : ".usage")));
+            return;
+        }
         if (text.equals("/id")) {
             api.text(id, text("user.id").replace("{id}", Long.toString(id)));
             return;

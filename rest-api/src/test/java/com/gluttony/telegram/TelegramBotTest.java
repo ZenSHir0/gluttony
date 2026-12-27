@@ -347,7 +347,10 @@ class TelegramBotTest {
             listener.bind(java.net.UnixDomainSocketAddress.of(path));
             listener.configureBlocking(false);
             org.springframework.test.util.ReflectionTestUtils.setField(bot, "gatewaySocket", path.toString());
+            org.springframework.test.util.ReflectionTestUtils.setField(bot, "adminId", 42L);
             bot.start();
+            assertTrue(next("setMyCommands").contains("all_private_chats"));
+            assertTrue(next("setMyCommands").contains("\"chat_id\":42"));
             java.nio.channels.SocketChannel channel = null;
             for (int i = 0; i < 100 && channel == null; i++) {
                 channel = listener.accept();
@@ -440,6 +443,24 @@ class TelegramBotTest {
                     """));
             String cached = next("answerInlineQuery");
             assertTrue(cached.contains("audio_file_id") && cached.contains("cached-audio"));
+        }
+    }
+
+    @Test
+    void registersPrivateCommandsAndSeparateAdminMenu() throws Exception {
+        try (var client = api()) {
+            client.registerCommands(true, 42, false);
+            String common = next("setMyCommands");
+            assertTrue(common.contains("all_private_chats") && common.contains("scsearch") && common.contains("unsubscribe"));
+            assertFalse(common.contains("restart") || common.contains("broadcast"));
+            String admin = next("setMyCommands");
+            assertTrue(admin.contains("\"chat_id\":42") && admin.contains("restart") && admin.contains("scsearch"));
+            client.registerCommands(false, 0, false);
+            String direct = next("setMyCommands");
+            assertTrue(direct.contains("mp3") && !direct.contains("subscribe"));
+            client.registerCommands(false, 0, true);
+            String setup = next("setMyCommands");
+            assertTrue(setup.contains("\"id\"") && !setup.contains("mp3"));
         }
     }
 

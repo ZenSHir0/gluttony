@@ -30,6 +30,24 @@ final class TelegramApi implements AutoCloseable {
         this.base = base;
     }
 
+    void registerCommands(boolean gateway, long admin, boolean setup) throws IOException {
+        var commands = new ArrayList<>(setup ? List.of("id") :
+                List.of("scsearch", "mp3", "mp4", "menu", "help", "start", "cancel", "id"));
+        if (gateway && !setup) commands.addAll(List.of("subscribe", "unsubscribe"));
+        setCommands(Map.of("type", "all_private_chats"), commands);
+        if (gateway && admin > 0) {
+            commands.addAll(List.of("admin", "status", "users", "bans", "ban", "unban", "broadcast",
+                    "cancelbroadcast", "restart", "stop", "resume"));
+            setCommands(Map.of("type", "chat", "chat_id", admin), commands);
+        }
+    }
+
+    private void setCommands(Map<String, Object> scope, List<String> names) throws IOException {
+        var commands = names.stream().map(name -> Map.of("command", name,
+                "description", com.gluttony.core.Messages.text("command." + name))).toList();
+        request("setMyCommands", Map.of("scope", scope, "commands", commands));
+    }
+
     JsonNode updates(long offset) throws IOException {
         return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25,
                 "allowed_updates", new String[]{"message", "callback_query", "inline_query", "chosen_inline_result"}));
