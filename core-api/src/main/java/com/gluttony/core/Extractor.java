@@ -14,7 +14,12 @@ public interface Extractor {
 
     default boolean accepts(URI url, Format format) { return accepts(format); }
 
-    record Post(String id, String name, String handle, String text) {}
+    record Post(String id, String name, String handle, String text, java.util.List<Result> parents, boolean partial) {
+        public Post(String id, String name, String handle, String text) {
+            this(id, name, handle, text, java.util.List.of(), false);
+        }
+        public Post { parents = java.util.List.copyOf(parents); }
+    }
 
     record Result(Path file, Format format, Post post) {
         public Result(Path file, Format format) { this(file, format, null); }

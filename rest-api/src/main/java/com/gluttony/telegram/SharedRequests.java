@@ -16,6 +16,7 @@ final class SharedRequests {
         final ReentrantLock delivery = new ReentrantLock(true);
         final Set<Long> waiting = new HashSet<>();
         List<TelegramApi.Batch> cached = List.of();
+        final Map<String, List<TelegramApi.Batch>> parentMedia = new HashMap<>();
         long linkSize;
         long lastUse = System.nanoTime();
 

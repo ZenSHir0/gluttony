@@ -49,10 +49,16 @@ public record MediaFiles(Transport transport) {
     }
 
     public Path download(List<Attachment> items, Path dir, boolean singleVideo) throws IOException, InterruptedException {
+        return download(items, dir, singleVideo, LIMIT);
+    }
+
+    public Path download(List<Attachment> items, Path dir, boolean singleVideo, long budget)
+            throws IOException, InterruptedException {
+        if (budget <= 0) throw new ExtractionException(TOO_LARGE);
         if (items.isEmpty()) throw new ExtractionException(NO_MEDIA);
         if (singleVideo && (items.size() != 1 || items.getFirst().photo)) throw new ExtractionException(INVALID_TRACK);
         Path file = dir.resolve(!singleVideo ? "attachments.zip" : items.getFirst().animation ? "animation.mp4" : "video.mp4");
-        long remaining = LIMIT;
+        long remaining = Math.min(LIMIT, budget);
         byte[] buffer = new byte[65536];
         long deadline = System.nanoTime() + java.time.Duration.ofMinutes(5).toNanos();
         try (var out = new BufferedOutputStream(Files.newOutputStream(file));

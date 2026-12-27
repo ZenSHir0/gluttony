@@ -93,6 +93,47 @@ public record TwitterArchive(Transport transport) {
 
     Result post(String id, Path dir, boolean videoOnly) throws IOException, InterruptedException {
         JsonNode tweet = lookup(id);
+        long budget = 500L * 1024 * 1024;
+        Result target = single(tweet, id, dir, videoOnly, budget, false);
+        if (videoOnly) return target;
+
+        // Follow only direct replies; quoted posts and sibling replies are separate conversations.
+        var parents = new ArrayList<Result>();
+        var seen = new HashSet<String>();
+        seen.add(id);
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+        budget -= Files.size(target.file());
+        boolean partial = false;
+        int characters = target.post().text().length();
+        while (true) {
+            String parent = tweet.path("replying_to_status").asString("");
+            if (parent.isBlank() || parent.equals("0")) break;
+            if (!parent.matches("[0-9]{1,20}") || !seen.add(parent) || parents.size() >= 19
+                    || System.nanoTime() >= deadline || characters >= 60_000) {
+                partial = true;
+                break;
+            }
+            try {
+                tweet = lookup(parent);
+                Path folder = Files.createDirectory(dir.resolve("parent-" + parents.size()));
+                Result result = single(tweet, parent, folder, false, budget, true);
+                budget -= Files.size(result.file());
+                characters += result.post().text().length();
+                parents.add(result);
+            } catch (IOException unavailable) {
+                partial = true;
+                break;
+            }
+        }
+        if (parents.isEmpty() && !partial) return target;
+        Collections.reverse(parents);
+        Post post = target.post();
+        return new Result(target.file(), target.format(),
+                new Post(id, post.name(), post.handle(), post.text(), parents, partial));
+    }
+
+    private Result single(JsonNode tweet, String id, Path dir, boolean videoOnly, long budget, boolean ancestor)
+            throws IOException, InterruptedException {
         String text = tweet.path("text").asString("").strip();
         String author = tweet.path("author").path("screen_name").asString("");
         String name = tweet.path("author").path("name").asString("").strip();
@@ -101,11 +142,11 @@ public record TwitterArchive(Transport transport) {
             if (videoOnly) items = items.stream().filter(a -> !a.photo()).limit(1).toList();
             if (!items.isEmpty()) {
                 boolean singleVideo = items.size() == 1 && !items.getFirst().photo();
-                Path file = new MediaFiles(transport).download(items, dir, singleVideo);
+                Path file = new MediaFiles(transport).download(items, dir, singleVideo, budget);
                 return new Result(file, singleVideo ? Format.MP4 : Format.ZIP, new Post(id, name, author, videoOnly ? "" : text));
             }
         } catch (ExtractionException e) {
-            if (videoOnly || text.isBlank()) throw e;
+            if (videoOnly || text.isBlank() && !ancestor) throw e;
             text += "\n\n" + Messages.text(e.reason() == TRACK_NOT_ALLOWED ? "twitter.restricted" : "twitter.missing");
         }
         if (videoOnly || text.isBlank()) throw new ExtractionException(NO_MEDIA);

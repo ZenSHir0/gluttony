@@ -269,9 +269,12 @@ public final class TelegramBot implements AutoCloseable {
                     }
                     case READY -> {
                         long ready = System.nanoTime();
-                        var cards = TwitterCard.render(jobs.post(job));
+                        var post = jobs.post(job);
+                        var cards = TwitterCard.render(post);
                         work.delivery.lockInterruptibly();
                         try {
+                            if (post != null && (post.partial() || !post.parents().isEmpty()))
+                                sendParents(chat, work, post);
                             if (work.linkSize > 0) {
                                 api.postCards(chat, cards);
                                 sendLink(chat, job, work.linkSize);
@@ -346,6 +349,41 @@ public final class TelegramBot implements AutoCloseable {
                 api.delete(chat, notice);
             } catch (IOException | RuntimeException ignored) {
                 LOG.log(System.Logger.Level.DEBUG, "Could not remove progress notice");
+            }
+        }
+    }
+
+    private void sendParents(long chat, SharedRequests.Work work, com.gluttony.core.Extractor.Post post)
+            throws IOException, InterruptedException {
+        if (post.partial()) api.text(chat, text("twitter.partial"));
+        var parents = post.parents();
+        for (int i = 0; i < parents.size(); i++) {
+            var part = parents.get(i);
+            var cards = TwitterCard.render(part.post(), i, parents.size() + 1,
+                    i == 0 ? null : parents.get(i - 1).post());
+            String caption = part.format() != Format.TXT && cards.size() == 1
+                    && cards.getFirst().length() <= 1024 ? cards.getFirst() : null;
+            if (caption == null) api.postCards(chat, cards);
+            if (part.format() == Format.TXT) continue;
+            var cached = work.parentMedia.get(part.post().id());
+            try {
+                if (cached != null) {
+                    api.resend(chat, cached);
+                    continue;
+                }
+                uploads.acquire();
+                try {
+                    jobs.withFile(work.job, ignored -> {
+                        var sent = part.format() == Format.ZIP ? api.album(chat, part.file(), caption)
+                                : api.upload(chat, part.file(), part.format(), caption);
+                        if (!sent.isEmpty()) work.parentMedia.put(part.post().id(), sent);
+                    });
+                } finally {
+                    uploads.release();
+                }
+            } catch (IOException missing) {
+                if (caption != null) api.postCards(chat, cards);
+                api.text(chat, text("twitter.missing"));
             }
         }
     }

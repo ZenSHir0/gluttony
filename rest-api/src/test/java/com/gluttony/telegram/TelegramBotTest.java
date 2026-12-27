@@ -107,6 +107,24 @@ class TelegramBotTest {
             }
         };
         TwitterArchive archive = new TwitterArchive(uri -> new java.io.ByteArrayInputStream(switch (uri.getPath()) {
+            case "/status/7" -> """
+                    {"tweet":{"id":"7","author":{"screen_name":"alice"},"text":"Последний",
+                     "replying_to_status":"6","quote":{"id":"99"}}}
+                    """.getBytes();
+            case "/status/6" -> """
+                    {"tweet":{"id":"6","author":{"name":"B & C","screen_name":"bob"},"text":"Второй <3",
+                     "replying_to_status":"5"}}
+                    """.getBytes();
+            case "/status/5" -> """
+                    {"tweet":{"id":"5","author":{"screen_name":"alice"},"text":"Начало","replying_to_status":null,
+                     "media":{"all":[{"type":"gif","url":"https://video.twimg.com/tweet_video/demo.mp4"}]}}}
+                    """.getBytes();
+            case "/status/8" -> """
+                    {"tweet":{"id":"8","text":"Сохрани меня","replying_to_status":"8"}}
+                    """.getBytes();
+            case "/status/9" -> """
+                    {"tweet":{"id":"9","text":"Сохрани меня","replying_to_status":"9999"}}
+                    """.getBytes();
             case "/status/1" -> """
                     {"tweet":{"id":"1","author":{"name":"A & B","screen_name":"test"},"text":"Привет из X <b>"}}
                     """.getBytes();
@@ -489,6 +507,37 @@ class TelegramBotTest {
         assertTrue(next("sendPhoto").contains("test-caption"));
         assertFalse(next("sendAnimation").contains("test-caption"));
         assertTrue(next("sendVideo").contains("supports_streaming"));
+    }
+
+    @Test
+    void threadFromLastReplyIncludesAncestorsAndReusesAnimation() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            for (long chat : List.of(42L, 43L)) {
+                bot.handle(message(chat, "private", "https://x.com/alice/status/7"));
+                next("sendMessage");
+                var first = next("sendAnimation");
+                assertTrue(first.contains("1/3") && first.contains("Начало") && first.contains("/alice/status/5"));
+                assertTrue(first.contains(chat == 42 ? "ftyp" : "cached-gif"));
+                var middle = next("sendMessage");
+                assertTrue(middle.contains("2/3") && middle.contains("Второй &lt;3") && middle.contains("B &amp; C")
+                        && middle.contains("/bob/status/6") && middle.contains("/i/status/5"));
+                var last = next("sendMessage");
+                assertTrue(last.contains("3/3") && last.contains("Последний") && last.contains("/alice/status/7")
+                        && last.contains("/i/status/6") && !last.contains("/status/99"));
+            }
+        }
+    }
+
+    @Test
+    void missingAndCyclicParentsKeepRequestedPost() throws Exception {
+        try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
+            for (String id : List.of("8", "9")) {
+                bot.handle(message(42, "private", "https://x.com/test/status/" + id));
+                next("sendMessage");
+                assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("twitter.partial")));
+                assertTrue(next("sendMessage").contains("Сохрани меня"));
+            }
+        }
     }
 
     @Test
