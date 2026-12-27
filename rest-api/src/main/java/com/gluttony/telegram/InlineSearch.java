@@ -65,14 +65,15 @@ final class InlineSearch {
         }
         threads.execute(() -> {
             try {
-                Thread.sleep(350);
+                String offset = update.path("offset").asString("");
+                if (offset.isEmpty()) Thread.sleep(350);
                 if (!id.equals(latest.get(user))) return;
                 int length = term.codePointCount(0, term.length());
-                if (length < 2 || length > 150 || !update.path("offset").asString("").isEmpty()) {
+                if (length < 2 || length > 150 || !offset.matches("(?:[1-9]|1[0-9])?")) {
                     api.inlineResults(id, List.of());
                     return;
                 }
-                respond(user, id, term);
+                respond(user, id, term, offset.isEmpty() ? 0 : Integer.parseInt(offset));
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } catch (IOException | RuntimeException e) {
@@ -117,7 +118,7 @@ final class InlineSearch {
         }
     }
 
-    private void respond(long user, String id, String term) throws InterruptedException, IOException {
+    private void respond(long user, String id, String term, int offset) throws InterruptedException, IOException {
         long start = System.nanoTime();
         List<SoundCloudSearch.Track> tracks = List.of();
         String outcome = "busy";
@@ -136,13 +137,14 @@ final class InlineSearch {
                     } catch (IOException | tools.jackson.core.JacksonException writing) {
                         // The worker may have finished and removed its temporary directory.
                     }
-                    if (tracks.size() >= SoundCloudSearch.RESULT_LIMIT
-                            || (!tracks.isEmpty() && elapsed >= TimeUnit.SECONDS.toNanos(3))
+                    int fresh = tracks.size() - offset;
+                    if (fresh >= 5 || tracks.size() >= SoundCloudSearch.RESULT_LIMIT
+                            || (fresh > 0 && elapsed >= TimeUnit.SECONDS.toNanos(3))
                             || elapsed >= TimeUnit.SECONDS.toNanos(6)) {
                         synchronized (searches) {
                             if (tracks.size() > item.partial.size()) item.partial = tracks;
                         }
-                        outcome = tracks.isEmpty() ? "pending" : "partial";
+                        outcome = fresh <= 0 ? "pending" : "partial";
                         break;
                     }
                 }
@@ -154,10 +156,15 @@ final class InlineSearch {
             LOG.log(System.Logger.Level.WARNING, "inlineSearch failed=" + failed.getCause().getClass().getSimpleName());
         }
         if (!id.equals(latest.get(user))) return;
-        var rows = results(user, tracks);
+        // yt-dlp appends rows. Rank only the unseen suffix so later hits cannot displace sent tracks.
+        var unseen = tracks.subList(Math.min(offset, tracks.size()), tracks.size());
+        var rows = results(user, TrackRanking.best(term, unseen, SoundCloudSearch.RESULT_LIMIT - offset));
+        String next = outcome.equals("partial") && !rows.isEmpty() && tracks.size() < SoundCloudSearch.RESULT_LIMIT
+                ? Integer.toString(tracks.size()) : "";
         LOG.log(System.Logger.Level.INFO, "inlineSearch outcome=" + outcome + " results=" + rows.size()
                 + " elapsedMs=" + (System.nanoTime() - start) / 1_000_000);
-        if (rows.isEmpty() && !outcome.equals("complete") && !outcome.equals("cached"))
+        if (offset > 0 || !next.isEmpty()) api.inlinePage(id, rows, next);
+        else if (rows.isEmpty() && !outcome.equals("complete") && !outcome.equals("cached"))
             api.inlineNotice(id, outcome.equals("pending") ? "sc.inline.pending" : "sc.inline.retry");
         else api.inlineResults(id, rows);
     }

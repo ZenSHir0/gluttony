@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import static com.gluttony.core.Messages.text;
 
 final class SoundCloudSearch {
-    static final int RESULT_LIMIT = 5;
+    static final int RESULT_LIMIT = 20;
     private final ObjectMapper json = new ObjectMapper();
     record Track(URI url, String title, String artist, boolean downloadable) {
         String label() { return artist.isEmpty() ? title : artist + " — " + title; }
@@ -56,7 +56,7 @@ final class SoundCloudSearch {
                 try {
                     var tracks = jobs.lookup(() -> find(term, false, ignored -> {})).get();
                     if (tracks.isEmpty()) api.text(chat, text("sc.empty"));
-                    else api.tracks(chat, text("sc.results"), buttons(chat, tracks));
+                    else api.tracks(chat, text("sc.results"), buttons(chat, TrackRanking.best(term, tracks, RESULT_LIMIT)));
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException | RejectedExecutionException e) {
@@ -103,6 +103,8 @@ final class SoundCloudSearch {
 
     private List<Track> parse(List<String> lines, boolean audioOnly) {
         var tracks = new ArrayList<Track>();
+        var ids = new HashSet<String>();
+        var links = new HashSet<String>();
         for (String line : lines) {
             if (line.isBlank()) continue;
             var item = json.readTree(line);
@@ -128,8 +130,9 @@ final class SoundCloudSearch {
                 }
             }
             if (audioOnly && !allowed) continue;
+            if (!links.add(link.replaceFirst("/$", ""))) continue;
+            if (id.matches("[0-9]+") && !ids.add(id)) continue;
             tracks.add(new Track(url, name, artist, allowed));
-            if (tracks.size() == RESULT_LIMIT) break;
         }
         return tracks;
     }

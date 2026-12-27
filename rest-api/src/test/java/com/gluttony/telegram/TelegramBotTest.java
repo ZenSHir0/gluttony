@@ -378,7 +378,7 @@ class TelegramBotTest {
     void searchesSoundCloudAndDownloadsOnlyForOriginalChat() throws Exception {
         com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
             assertTrue(args.contains("--flat-playlist") && args.contains("--skip-download"));
-            assertEquals("scsearch5:тест --version", args.getLast());
+            assertEquals("scsearch20:тест --version", args.getLast());
             Files.writeString(dir.resolve("track.txt"), """
                     {"id":"1","webpage_url":"https://soundcloud.com/one/test","title":"One","uploader":"Alice","license":"cc-zero"}
                     {"id":"2","webpage_url":"https://soundcloud.com/two/test","title":"Two","license":"NA"}
@@ -453,6 +453,17 @@ class TelegramBotTest {
     }
 
     @Test
+    void inlineRanksTyposAndReorderedWordsWithoutDroppingAlternatives() {
+        var uri = URI.create("https://soundcloud.com/demo/demo");
+        var other = new SoundCloudSearch.Track(uri, "Acoustic Version", "Other", true);
+        var near = new SoundCloudSearch.Track(uri, "Piano • Live", "Beyoncé", true);
+        var exact = new SoundCloudSearch.Track(uri, "Pinao", "Beyonce", true);
+        assertEquals(List.of(exact, near, other),
+                TrackRanking.best("PINAO beyonce", List.of(other, near, exact), 20));
+        assertEquals(List.of(near), TrackRanking.best("piano beyonce", List.of(other, near), 1));
+    }
+
+    @Test
     void inlineSendsFiveBeforeSlowSearchCompletes() throws Exception {
         var written = new CountDownLatch(1);
         var finish = new CountDownLatch(1);
@@ -465,6 +476,9 @@ class TelegramBotTest {
                 Files.writeString(file, row.formatted(i), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             written.countDown();
             finish.await(8, TimeUnit.SECONDS);
+            var tail = new StringBuilder();
+            for (int i = 5; i <= 30; i++) tail.append(row.formatted(i));
+            Files.writeString(file, tail, StandardOpenOption.APPEND);
         };
         try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true, runner)) {
             bot.dispatch(json.readTree("""
@@ -474,7 +488,19 @@ class TelegramBotTest {
             String sent = requests.poll(2, TimeUnit.SECONDS);
             assertNotNull(sent, "Five matches should bypass the three-second wait");
             assertTrue(sent.startsWith("/botTEST/answerInlineQuery "));
-            assertEquals(5, json.readTree(sent.substring(sent.indexOf('{'))).path("results").size());
+            var first = json.readTree(sent.substring(sent.indexOf('{')));
+            assertEquals(5, first.path("results").size());
+            assertEquals("5", first.path("next_offset").asString());
+            finish.countDown();
+            bot.dispatch(json.readTree("""
+                    {"inline_query":{"id":"more","from":{"id":42},"query":"piano","offset":"5"}}
+                    """));
+            String more = next("answerInlineQuery");
+            var second = json.readTree(more.substring(more.indexOf('{')));
+            assertEquals("", second.path("next_offset").asString());
+            assertEquals(15, second.path("results").size());
+            for (int i = 0; i < 15; i++)
+                assertEquals("Track " + (i + 6), second.path("results").get(i).path("title").asString());
         } finally {
             finish.countDown();
         }
