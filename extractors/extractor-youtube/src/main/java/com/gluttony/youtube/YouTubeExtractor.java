@@ -11,23 +11,26 @@ public final class YouTubeExtractor extends MediaExtractor {
         super(runner, ffmpeg, "Youtube", "[A-Za-z0-9_-]{11}");
     }
 
-    private static String sizeLimit(int mib) {
-        // Some streams only report an estimate. Keep streams with no size under the runtime cap.
-        return "[filesize<=?" + mib + "M][filesize_approx<=?" + mib + "M]";
-    }
-
     @Override
     protected String videoSelector() {
-        // Filter before yt-dlp ranks formats. Leave 5 MiB for MP4 muxing overhead.
         var choices = new java.util.ArrayList<String>();
+        // '?' allows missing fields in yt-dlp. Require real sizes on BOTH streams first.
         for (String video : java.util.List.of(
                 "bestvideo[ext=mp4][vcodec^=avc][width<=1920][height<=1920][fps<=60][vbr<=5000]",
                 "bestvideo[ext=mp4][vcodec^=avc]", "bestvideo[ext=mp4]")) {
             for (int audio : new int[]{55, 105, 205, 15}) {
-                choices.add(video + sizeLimit(495 - audio) + "+bestaudio[ext=m4a]" + sizeLimit(audio));
+                choices.add(video + "[filesize<=" + (495 - audio) + "M]+bestaudio[ext=m4a][filesize<=" + audio + "M]");
             }
         }
-        choices.add("best[ext=mp4][acodec!=none]" + sizeLimit(495));
+        choices.add("best[ext=mp4][acodec!=none][filesize<=495M]");
+
+        // HLS estimates can be low. Reserve extra headroom and avoid high-frame-rate streams.
+        String audio = "+bestaudio[ext=m4a][filesize<=?55M][filesize_approx<=?55M][abr<=?160]";
+        String video = "bestvideo[ext=mp4][fps<=?30][filesize<=?350M][filesize_approx<=?350M]";
+        choices.add(video + "[height<=720][filesize_approx>0]" + audio);
+        choices.add(video + "[height<=480][width<=854][tbr<=?1500]" + audio);
+        choices.add("best[ext=mp4][acodec!=none][height<=480][width<=854][fps<=?30]"
+                + "[tbr<=?1600][filesize<=?400M][filesize_approx<=?400M]");
         return String.join("/", choices);
     }
 

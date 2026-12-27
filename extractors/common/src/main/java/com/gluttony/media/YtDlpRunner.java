@@ -44,7 +44,7 @@ public interface YtDlpRunner {
             var diagnostics = new YtDlpDiagnostics();
             Thread reader = Thread.ofPlatform().daemon().name("yt-dlp-stderr").start(() -> diagnostics.drain(process.getErrorStream()));
             try {
-                if (!process.waitFor(failure == Reason.LOOKUP_FAILED ? 45 : 300, TimeUnit.SECONDS)) {
+                if (!waitForExit(process, directory, args.contains("--check-formats"), failure == Reason.LOOKUP_FAILED ? 45 : 300)) {
                     throw failed(Reason.TIMEOUT, stage, "timeout", "TIME_LIMIT", null);
                 }
                 if (process.exitValue() != 0) {
@@ -66,12 +66,46 @@ public interface YtDlpRunner {
         };
     }
 
+    private static boolean waitForExit(Process process, Path directory, boolean youtubeVideo, int seconds)
+            throws InterruptedException, IOException {
+        if (!youtubeVideo) return process.waitFor(seconds, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (!process.waitFor(1, TimeUnit.SECONDS)) {
+            if (System.nanoTime() >= deadline) return false;
+            // Count separate streams only, not FFmpeg's second copy during merging.
+            var sizes = new java.util.HashMap<String, Long>();
+            try (var files = Files.newDirectoryStream(directory, "video.f*")) {
+                for (Path path : files) {
+                    String name = path.getFileName().toString().replaceFirst("[.]part$", "");
+                    if (!name.matches("video[.]f[0-9-]+[.](mp4|m4a)")) continue;
+                    try {
+                        sizes.merge(name, Files.size(path), Math::max);
+                    } catch (java.nio.file.NoSuchFileException renamed) {
+                        // yt-dlp renames .part files as streams finish.
+                    }
+                }
+            }
+            long streams = sizes.values().stream().mapToLong(Long::longValue).sum();
+            if (streams > 500L * 1024 * 1024)
+                throw new ExtractionException(Reason.TOO_LARGE, null, "stage=streams bytes=" + streams);
+        }
+        return true;
+    }
+
     private static void logFormat(Path directory) {
         try (var stream = Files.newInputStream(directory.resolve("selected.txt"))) {
             String format = new String(stream.readNBytes(64), java.nio.charset.StandardCharsets.US_ASCII).strip();
+            String details = "";
+            try (var estimates = Files.newInputStream(directory.resolve("estimate.txt"))) {
+                String[] fields = new String(estimates.readNBytes(96), java.nio.charset.StandardCharsets.US_ASCII).strip().split(" ");
+                if (fields.length == 3 && java.util.Arrays.stream(fields).allMatch(f -> f.matches("NA|[0-9.]+")))
+                    details = " height=" + fields[0] + " fps=" + fields[1] + " estimatedBytes=" + fields[2];
+            } catch (IOException ignored) {
+                // Optional format details.
+            }
             if (format.matches("[0-9]{1,6}([+][0-9]{1,6})?"))
                 System.getLogger(YtDlpRunner.class.getName()).log(System.Logger.Level.INFO,
-                        "timing job=" + directory.getFileName() + " selectedFormat=" + format);
+                        "timing job=" + directory.getFileName() + " selectedFormat=" + format + details);
         } catch (IOException ignored) {
             // No selected format if the request failed before before_dl.
         }

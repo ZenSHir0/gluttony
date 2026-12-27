@@ -125,20 +125,23 @@ class MediaPipelineTest {
     @EnabledIfSystemProperty(named = "test.ytdlp", matches = ".+")
     void selectsSmallerVideoBeforeDownloadingAndKeepsAudio() throws Exception {
         var runner = YtDlpRunner.process(System.getProperty("test.ytdlp"));
-        for (long size : new long[]{595_000_000L, 42_000_000L}) {
+        for (long size : new long[]{595_000_000L, 42_000_000L, 900_000_000L}) {
             var video = new YouTubeExtractor((dir, args, phase) -> {
                 String selector = args.get(args.indexOf("--format") + 1);
                 Files.writeString(dir.resolve("formats.json"), """
                     {"id":"abcd_123-45","title":"Test","extractor":"Youtube","extractor_key":"Youtube","license":"cc0",
                      "formats":[
                      {"url":"http://127.0.0.1/a.m4a","ext":"m4a","format_id":"140","acodec":"aac","vcodec":"none","filesize":30400000},
-                     {"url":"http://127.0.0.1/s.mp4","ext":"mp4","format_id":"136","vcodec":"avc1","acodec":"none","width":1280,"height":720,"fps":30,"vbr":703,"filesize":165000000},
+                     {"url":"http://127.0.0.1/s.mp4","ext":"mp4","format_id":"136","vcodec":"avc1","acodec":"none","width":1280,"height":720,"fps":30,"vbr":703,"filesize":%d},
+                     {"url":"http://127.0.0.1/low.mp4","ext":"mp4","format_id":"231","vcodec":"avc1","acodec":"none","width":854,"height":480,"fps":30,"tbr":1200},
                      {"url":"http://127.0.0.1/b.mp4","ext":"mp4","format_id":"137","vcodec":"avc1","acodec":"none","width":1920,"height":1080,"fps":30,"vbr":2533,"filesize":%d},
+                     {"url":"http://127.0.0.1/hls.mp4","ext":"mp4","format_id":"311","vcodec":"avc1","acodec":"none","width":1920,"height":1080,"fps":60,"vbr":4000},
                      {"url":"http://127.0.0.1/c.mp4","ext":"mp4","format_id":"270","vcodec":"avc1","acodec":"none","width":1920,"height":1080,"fps":60,"vbr":4000,"filesize_approx":890000000}]}
-                    """.formatted(size));
+                    """.formatted(size == 900_000_000L ? 700_000_000L : 165_000_000L, size));
                 runner.run(dir, List.of("--simulate", "--print", "format_id", "--format", selector,
                         "--load-info-json", "formats.json"), ExtractionException.Reason.LOOKUP_FAILED);
-                assertEquals(size > 500_000_000L ? "136+140" : "137+140", Files.readString(dir.resolve("track.txt")).strip());
+                String expected = size == 900_000_000L ? "231+140" : size > 500_000_000L ? "136+140" : "137+140";
+                assertEquals(expected, Files.readString(dir.resolve("track.txt")).strip());
                 throw new InterruptedException("simulation finished");
             }, ffmpeg);
             assertThrows(InterruptedException.class, () -> video.extract(URI.create("https://youtu.be/abcd_123-45"), temp, Format.MP4));
@@ -155,9 +158,9 @@ class MediaPipelineTest {
             Files.writeString(dir.resolve("fixture.json"), """
                 {"id":"%s","extractor":"%s","extractor_key":"%s","license":"%s",
                  "thumbnails":[{"url":"http://127.0.0.1:%d/art.jpg"}],"title":"Local title","artist":"Local artist","formats":[
-                 {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"140","acodec":"aac","vcodec":"none"},
-                 {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"136","height":720,"acodec":"none","vcodec":"mpeg4"},
-                 {"url":"http://127.0.0.1:%d/unavailable.mp4","ext":"mp4","format_id":"137","height":1080,"acodec":"none","vcodec":"mpeg4"}]}
+                 {"url":"http://127.0.0.1:%d/tone.m4a","ext":"m4a","format_id":"140","acodec":"aac","vcodec":"none","filesize":12000},
+                 {"url":"http://127.0.0.1:%d/picture.mp4","ext":"mp4","format_id":"136","filesize":2000,"height":720,"acodec":"none","vcodec":"mpeg4"},
+                 {"url":"http://127.0.0.1:%d/unavailable.mp4","ext":"mp4","format_id":"137","filesize":3000,"height":1080,"acodec":"none","vcodec":"mpeg4"}]}
                 """.formatted(id, key, key, license, port, port, port, port));
             var options = new ArrayList<>(args.subList(0, args.indexOf("--")));
             options.addAll(List.of("--load-info-json", "fixture.json"));

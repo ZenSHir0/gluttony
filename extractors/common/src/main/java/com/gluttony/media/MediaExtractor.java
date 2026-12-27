@@ -78,6 +78,7 @@ public abstract class MediaExtractor implements Extractor {
             if (video) {
                 options.addAll(List.of("--check-formats",
                         "--print-to-file", "pre_process:%(id)s", "resolved.txt",
+                        "--print-to-file", "before_dl:%(height)s %(fps)s %(filesize_approx)s", "estimate.txt",
                         "--print-to-file", "before_dl:%(format_id)s", "selected.txt"));
             }
             options.addAll(List.of("--no-simulate", "--print-to-file", "before_dl:%(id)s", "matched.txt",
@@ -98,7 +99,7 @@ public abstract class MediaExtractor implements Extractor {
             throw new ExtractionException(TRACK_NOT_ALLOWED);
         if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
         if (singlePass && video && Files.size(source) > 500L * 1024 * 1024)
-            throw new ExtractionException(TOO_LARGE);
+            throw new ExtractionException(TOO_LARGE, null, "stage=merged bytes=" + Files.size(source));
         if (video) verifyStreams(source);
         return source;
     }
