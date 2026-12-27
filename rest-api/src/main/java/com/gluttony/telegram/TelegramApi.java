@@ -184,8 +184,16 @@ final class TelegramApi implements AutoCloseable {
         body.add(ofString(prefix));
         body.add(ofFile(file));
         body.add(ofString("\r\n--" + boundary + "--\r\n"));
-        JsonNode result = send(method, "multipart/form-data; boundary=" + boundary,
-                concat(body.toArray(HttpRequest.BodyPublisher[]::new)), 180);
+        long started = System.nanoTime();
+        JsonNode result;
+        try {
+            result = send(method, "multipart/form-data; boundary=" + boundary,
+                    concat(body.toArray(HttpRequest.BodyPublisher[]::new)), 180);
+        } finally {
+            System.getLogger(TelegramApi.class.getName()).log(System.Logger.Level.INFO,
+                    "timing job=" + file.toAbsolutePath().getParent().getFileName() + " method=" + method
+                    + " telegramMs=" + (System.nanoTime() - started) / 1_000_000);
+        }
         Batch batch = reusable(result, caption);
         return batch.files().isEmpty() ? List.of() : List.of(batch);
     }

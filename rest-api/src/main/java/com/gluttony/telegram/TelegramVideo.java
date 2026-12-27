@@ -17,7 +17,9 @@ final class TelegramVideo {
         Path output = Files.createTempFile(input.getParent(), "stream-", ".mp4");
         boolean ready = false;
         try {
+            long queued = System.nanoTime();
             SLOT.acquire();
+            long started = System.nanoTime();
             try {
                 var base = List.of(ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file",
                         "-threads", "1", "-i", input.toAbsolutePath().toString());
@@ -25,7 +27,8 @@ final class TelegramVideo {
                 var command = new ArrayList<>(base);
                 command.addAll(List.of("-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"));
                 int bitrate = videoBudget(info);
-                if (compatible(info) && Files.size(input) <= 49_000_000L) {
+                boolean copyVideo = compatible(info) && Files.size(input) <= 49_000_000L;
+                if (copyVideo) {
                     command.addAll(List.of("-c:v", "copy"));
                 } else {
                     command.addAll(List.of("-filter_threads", "1", "-vf",
@@ -34,7 +37,9 @@ final class TelegramVideo {
                             "-g", "60", "-b:v", bitrate + "k", "-maxrate", Math.min(5000, bitrate * 3 / 2) + "k", "-bufsize", "5M"));
                 }
                 String audio = stream(info, "Audio:");
-                if (bitrate == 3500 && audio.contains("Audio: aac (LC)") && (audio.contains(" stereo") || audio.contains(" mono"))) {
+                boolean copyAudio = (copyVideo || bitrate == 3500) && audio.contains("Audio: aac (LC)")
+                        && (audio.contains(" stereo") || audio.contains(" mono"));
+                if (copyAudio) {
                     command.addAll(List.of("-c:a", "copy"));
                 } else {
                     command.addAll(List.of("-c:a", "aac", "-ac", "2", "-b:a", "128k"));
@@ -43,6 +48,11 @@ final class TelegramVideo {
                 run(command, false);
                 if (Files.size(output) == 0 || Files.size(output) > 50_000_000L)
                     throw new IOException("Invalid Telegram MP4 size");
+                System.getLogger(TelegramVideo.class.getName()).log(System.Logger.Level.INFO,
+                        "timing job=" + input.getParent().getFileName() + " video=" + (copyVideo ? "copy" : "encode")
+                        + " audio=" + (audio.isEmpty() ? "none" : copyAudio ? "copy" : "encode")
+                        + " ffmpegQueueMs=" + (started - queued) / 1_000_000
+                        + " ffmpegMs=" + (System.nanoTime() - started) / 1_000_000);
                 ready = true;
                 return output;
             } finally {
@@ -76,7 +86,7 @@ final class TelegramVideo {
         if (!match.find()) return false;
         int w = Integer.parseInt(match.group(1)), h = Integer.parseInt(match.group(2));
         return Math.max(w, h) <= 1920 && Math.min(w, h) <= 1080
-                && Integer.parseInt(match.group(3)) <= 5000 && Double.parseDouble(match.group(4)) <= 30;
+                && Integer.parseInt(match.group(3)) <= 5000 && Double.parseDouble(match.group(4)) <= 60;
     }
 
     private static String run(List<String> args, boolean probe) throws IOException, InterruptedException {

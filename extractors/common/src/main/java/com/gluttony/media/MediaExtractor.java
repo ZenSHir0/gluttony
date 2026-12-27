@@ -38,6 +38,7 @@ public abstract class MediaExtractor implements Extractor {
     public Path extract(URI url, Path workDir, Format format) throws IOException, InterruptedException {
         if (!supports(url) || !accepts(format)) throw new IllegalArgumentException("Invalid media request");
         Path metadata = workDir.resolve("track.txt");
+        long started = System.nanoTime();
         runner.run(workDir, List.of("--skip-download", "--simulate", "--print",
                 "%(extractor_key)s:%(id)s:%(license)s",
                 "--print-to-file", "%(track,title|)s", "title.txt",
@@ -52,7 +53,8 @@ public abstract class MediaExtractor implements Extractor {
         boolean video = format == Format.MP4;
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");
         String selector = video
-                ? "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
+                ? "bestvideo[ext=mp4][vcodec^=avc][width<=1920][height<=1920][fps<=60][vbr<=5000]+bestaudio[ext=m4a]/"
+                    + "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
                 : "bestaudio/best";
         var options = new java.util.ArrayList<>(List.of("--ffmpeg-location", ffmpeg, "--format", selector,
                 "--merge-output-format", "mp4",
@@ -60,7 +62,12 @@ public abstract class MediaExtractor implements Extractor {
                 "--no-overwrites", "--fixup", "never", "--output", source.getFileName().toString()));
         options.addAll(artworkOptions());
         options.addAll(List.of("--", downloadUrl(url, id)));
+        long downloading = System.nanoTime();
         runner.run(workDir, options, DOWNLOAD_FAILED);
+        long downloaded = System.nanoTime();
+        System.getLogger(MediaExtractor.class.getName()).log(System.Logger.Level.INFO,
+                "timing job=" + workDir.getFileName() + " lookupMs=" + (downloading - started) / 1_000_000
+                + " downloadMergeMs=" + (downloaded - downloading) / 1_000_000);
         if (!Files.isRegularFile(source) || Files.size(source) == 0) throw new ExtractionException(DOWNLOAD_FAILED);
         if (video) verifyStreams(source);
         return source;

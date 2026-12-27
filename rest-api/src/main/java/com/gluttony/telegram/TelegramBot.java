@@ -182,6 +182,7 @@ public final class TelegramBot implements AutoCloseable {
 
     private void deliver(SharedRequests.Work work, long chat) {
         UUID job = work.job;
+        long started = System.nanoTime();
         long notice = 0;
         try {
             try {
@@ -192,12 +193,13 @@ public final class TelegramBot implements AutoCloseable {
             while (!threads.isShutdown()) {
                 var status = jobs.status(job);
                 switch (status.state()) {
-                    case QUEUED, RUNNING -> Thread.sleep(1000);
+                    case QUEUED, RUNNING -> Thread.sleep(250);
                     case FAILED -> {
                         api.text(chat, text("error." + status.error()));
                         return;
                     }
                     case READY -> {
+                        long ready = System.nanoTime();
                         var cards = TwitterCard.render(jobs.post(job));
                         work.delivery.lockInterruptibly();
                         try {
@@ -214,6 +216,8 @@ public final class TelegramBot implements AutoCloseable {
                             }
                             uploads.acquire();
                             try {
+                                LOG.log(System.Logger.Level.INFO, "timing job=" + job
+                                        + " deliveryQueueMs=" + (System.nanoTime() - ready) / 1_000_000);
                                 jobs.withFile(job, path -> {
                                     String caption = status.format() != Format.TXT && cards.size() == 1
                                             && cards.getFirst().length() <= 1024 ? cards.getFirst() : null;
@@ -262,6 +266,8 @@ public final class TelegramBot implements AutoCloseable {
             }
         } finally {
             try {
+                LOG.log(System.Logger.Level.INFO, "timing job=" + job
+                        + " totalMs=" + (System.nanoTime() - started) / 1_000_000);
                 api.delete(chat, notice);
             } catch (IOException | RuntimeException ignored) {
                 LOG.log(System.Logger.Level.DEBUG, "Could not remove progress notice");

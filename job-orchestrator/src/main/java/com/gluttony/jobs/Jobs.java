@@ -63,7 +63,8 @@ public final class Jobs implements AutoCloseable {
         Status status = new Status(id, State.QUEUED, format);
         entries.put(id, new Entry(status, null, Instant.MAX));
         try {
-            workers.execute(() -> run(id, extractor, url, format));
+            long submitted = System.nanoTime();
+            workers.execute(() -> run(id, extractor, url, format, submitted));
         } catch (RejectedExecutionException e) {
             entries.remove(id);
             throw e;
@@ -71,15 +72,21 @@ public final class Jobs implements AutoCloseable {
         return status;
     }
 
-    private void run(UUID id, Extractor extractor, URI url, Format format) {
+    private void run(UUID id, Extractor extractor, URI url, Format format, long submitted) {
+        long started = System.nanoTime();
         entries.put(id, new Entry(new Status(id, State.RUNNING, format), null, Instant.MAX));
         try {
             Path dir = storage.create(id);
             if (Files.getFileStore(dir).getUsableSpace() < 2L * 1024 * 1024 * 1024)
                 throw new ExtractionException(ExtractionException.Reason.LOW_DISK);
             var source = extractor.fetch(url, dir, format);
+            long fetched = System.nanoTime();
             format = source.format();
             Path result = format == Format.MP3 ? encoder.encode(source.file(), dir) : source.file();
+            System.getLogger(Jobs.class.getName()).log(System.Logger.Level.INFO,
+                    "timing job=" + id + " extractor=" + extractor.getClass().getSimpleName()
+                    + " queueMs=" + (started - submitted) / 1_000_000 + " fetchMs=" + (fetched - started) / 1_000_000
+                    + " processingMs=" + (System.nanoTime() - fetched) / 1_000_000 + " bytes=" + Files.size(result));
             entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.post()));
         } catch (Exception e) {
             try {
