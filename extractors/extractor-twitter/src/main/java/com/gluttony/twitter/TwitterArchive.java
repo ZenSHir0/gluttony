@@ -59,9 +59,7 @@ public record TwitterArchive(Transport transport) {
         List<Attachment> result = new ArrayList<>();
         for (var item : items) {
             Attachment file = parse(item);
-            boolean gif = item.path("type").asString("").equals("gif")
-                    || file.url().getPath().startsWith("/tweet_video/");
-            if (!file.photo() && !gif) MediaLicense.requireForVideo(tweet.path("text").asString(""));
+            if (!file.photo() && !file.animation()) MediaLicense.requireForVideo(tweet.path("text").asString(""));
             result.add(file);
         }
         return result;
@@ -70,7 +68,7 @@ public record TwitterArchive(Transport transport) {
     private static Attachment parse(JsonNode item) throws ExtractionException {
         boolean photo = switch (item.path("type").asString("")) {
             case "photo" -> true;
-            case "video", "gif" -> false;
+            case "video", "gif", "animated_gif" -> false;
             default -> throw new ExtractionException(LOOKUP_FAILED);
         };
         URI uri;
@@ -84,7 +82,9 @@ public record TwitterArchive(Transport transport) {
                 || uri.getRawUserInfo() != null || uri.getPort() != -1) {
             throw new ExtractionException(LOOKUP_FAILED);
         }
-        return new Attachment(uri, photo);
+        boolean animation = !photo && (uri.getPath().startsWith("/tweet_video/")
+                || List.of("gif", "animated_gif").contains(item.path("type").asString("")));
+        return new Attachment(uri, photo, animation);
     }
 
     public Path download(String id, Path dir) throws IOException, InterruptedException {

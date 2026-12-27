@@ -55,6 +55,15 @@ public final class Jobs implements AutoCloseable {
         workers = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32));
     }
 
+    public boolean supports(URI url, Format requested) {
+        try {
+            var extractor = registry.resolve(url);
+            return requested == null || extractor.accepts(url, requested);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     public synchronized Status submit(URI url, Format requested) {
         Extractor extractor = registry.resolve(url);
         Format format = requested == null ? extractor.defaultFormat(url) : requested;

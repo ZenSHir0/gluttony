@@ -78,7 +78,7 @@ final class TelegramApi implements AutoCloseable {
     private static Batch reusable(JsonNode result, String caption) {
         var files = new ArrayList<Map<String,Object>>();
         for (var message : result.isArray() ? result : List.of(result)) {
-            String type = message.has("photo") ? "photo" : message.has("audio") ? "audio" : "video";
+            String type = message.has("animation") ? "animation" : message.has("photo") ? "photo" : message.has("audio") ? "audio" : "video";
             var file = message.path(type);
             if (file.isArray()) file = file.path(file.size() - 1);
             String id = file.path("file_id").asString("");
@@ -146,6 +146,10 @@ final class TelegramApi implements AutoCloseable {
         }
         Path prepared = TelegramVideo.prepare(ffmpeg, file);
         try {
+            if (isAnimation(prepared)) {
+                Batch batch = sendBatch(chat, List.of(prepared), caption);
+                return batch.files().isEmpty() ? List.of() : List.of(batch);
+            }
             return sendFile(chat, prepared, format, caption, null);
         } finally {
             java.nio.file.Files.deleteIfExists(prepared);
@@ -202,9 +206,23 @@ final class TelegramApi implements AutoCloseable {
         return part(boundary, "caption", caption) + part(boundary, "parse_mode", "HTML");
     }
 
+    private static boolean isAnimation(Path file) {
+        return file.getFileName().toString().endsWith("-animation.mp4");
+    }
+
     List<Batch> album(long chat, Path archive, String caption) throws IOException {
         var batches = new ArrayList<Batch>();
-        TelegramAlbum.deliver(archive, ffmpeg, (items, first) -> batches.add(sendBatch(chat, items, first ? caption : null)));
+        TelegramAlbum.deliver(archive, ffmpeg, (items, first) -> {
+            // Telegram doesn't accept animations in sendMediaGroup. Preserve attachment order.
+            for (int start = 0; start < items.size();) {
+                int end = start + 1;
+                if (!isAnimation(items.get(start))) {
+                    while (end < items.size() && !isAnimation(items.get(end))) end++;
+                }
+                batches.add(sendBatch(chat, items.subList(start, end), first && start == 0 ? caption : null));
+                start = end;
+            }
+        });
         return batches.stream().anyMatch(b -> b.files().isEmpty()) ? List.of() : batches;
     }
 
@@ -218,7 +236,7 @@ final class TelegramApi implements AutoCloseable {
         for (Path file : items) {
             String ext = file.toString().substring(file.toString().lastIndexOf('.') + 1);
             boolean video = ext.equals("mp4");
-            String type = video ? "video" : "photo";
+            String type = isAnimation(file) ? "animation" : video ? "video" : "photo";
             String mime = video ? "video/mp4" : ext.equals("png") ? "image/png" : "image/jpeg";
             String field = group ? "item" + media.size() : type;
             if (group) {
@@ -233,8 +251,8 @@ final class TelegramApi implements AutoCloseable {
                 }
                 media.add(item);
             } else {
-                method = video ? "sendVideo" : "sendPhoto";
-                if (video) body.add(ofString(part(boundary, "supports_streaming", "true")));
+                method = isAnimation(file) ? "sendAnimation" : video ? "sendVideo" : "sendPhoto";
+                if (video && !isAnimation(file)) body.add(ofString(part(boundary, "supports_streaming", "true")));
                 if (caption != null) body.add(ofString(captionFields(boundary, caption)));
             }
             body.add(ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field

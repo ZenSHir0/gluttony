@@ -52,6 +52,8 @@ final class AudioRenames {
         }
     }
 
+    void cancelPending(long chat) { waiting.remove(chat); }
+
     // Only the polling thread consumes chat input. Reuploads run on bounded delivery slots.
     boolean consume(long chat, long reply, String input, Semaphore uploads, ExecutorService executor) throws IOException {
         var pending = waiting.get(chat);

@@ -128,12 +128,43 @@ public final class TelegramBot implements AutoCloseable {
         api.menu(id, number, data.substring(5), sender.path("first_name").asString(""));
     }
 
+    private static final java.util.regex.Pattern LINK = java.util.regex.Pattern.compile(
+            "(?iU)https://[^\\s<>«»“”\"\\[\\]{}()\\p{So}\\p{Cf}]++");
+
+    private URI firstLink(JsonNode message, String raw, Format format) {
+        var links = new java.util.TreeMap<Integer, String>();
+        var matcher = LINK.matcher(raw);
+        while (matcher.find()) {
+            links.put(matcher.start(), matcher.group().replaceFirst("[.,!?:;…]+$", ""));
+        }
+        // Telegram offsets are UTF-16 indices, as in Java strings.
+        for (var entity : message.path(message.has("text") ? "entities" : "caption_entities")) {
+            int start = entity.path("offset").asInt(-1);
+            int length = entity.path("length").asInt(0);
+            if (start < 0 || length <= 0 || length > raw.length() - start) continue;
+            switch (entity.path("type").asString("")) {
+                case "text_link" -> links.put(start, entity.path("url").asString(""));
+                case "url" -> links.put(start, raw.substring(start, start + length));
+            }
+        }
+        for (String candidate : links.values()) {
+            try {
+                URI url = URI.create(candidate);
+                if (jobs.supports(url, format)) return url;
+            } catch (IllegalArgumentException ignored) {
+                // A malformed URL must not hide a later supported one.
+            }
+        }
+        return null;
+    }
+
     void handle(JsonNode message) throws IOException {
         var chat = message.path("chat");
         long id = chat.path("id").asLong(0);
         if (!"private".equals(chat.path("type").asString("")) || id <= 0 ||
                 id != message.path("from").path("id").asLong(0) || message.path("from").path("is_bot").asBoolean(false) || (!open && owner > 0 && id != owner)) return;
-        String text = message.path("text").asString("").strip();
+        String raw = message.path("text").asString(message.path("caption").asString(""));
+        String text = raw.strip();
         if (!open && owner <= 0 && !text.equals("/id")) return;
         var decision = open ? shared.check(id) : budget.take();
         if (decision != MessageBudget.Decision.ACCEPT) {
@@ -141,12 +172,20 @@ public final class TelegramBot implements AutoCloseable {
                 api.text(id, text("limit"));
             return;
         }
-        if (renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
+        String command = text.split("(?U)\\s+", 2)[0];
+        Format format = switch (command) {
+            case "/mp3" -> Format.MP3;
+            case "/mp4" -> Format.MP4;
+            default -> null;
+        };
+        URI url = command.equals("/zip") || command.equals("/json") ? null : firstLink(message, raw, format);
+        if (url != null) renames.cancelPending(id);
+        if (url == null && renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
         if (text.equals("/id")) {
             api.text(id, text("user.id").replace("{id}", Long.toString(id)));
             return;
         }
-        if (text.isEmpty() || text.equals("/start") || text.startsWith("/start ") || text.equals("/menu") || text.equals("/help")) {
+        if (url == null && (text.isEmpty() || text.equals("/start") || text.startsWith("/start ") || text.equals("/menu") || text.equals("/help"))) {
             api.menu(id, 0, text.equals("/help") ? "help" : "home", message.path("from").path("first_name").asString(""));
             return;
         }
@@ -156,14 +195,7 @@ public final class TelegramBot implements AutoCloseable {
         }
         boolean scheduled = false;
         try {
-            String[] parts = text.split("\\s+", 2);
-            Format format = parts.length == 2 && parts[0].startsWith("/")
-                    ? switch (parts[0]) {
-                        case "/mp3" -> Format.MP3;
-                        case "/mp4" -> Format.MP4;
-                        default -> throw new IllegalArgumentException();
-                    } : null;
-            URI url = URI.create((format == null ? text : parts[1]).replaceAll("(?U)^\\s+|\\s+$", ""));
+            if (url == null) throw new IllegalArgumentException("No supported link");
             var work = open ? shared.join(jobs, url, format, id) : new SharedRequests.Work(jobs.submit(url, format).id());
             try {
                 threads.submit(() -> deliver(work, id));

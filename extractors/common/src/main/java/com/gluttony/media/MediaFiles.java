@@ -35,7 +35,8 @@ public record MediaFiles(Transport transport) {
         };
     }
 
-    public record Attachment(URI url, boolean photo) {
+    public record Attachment(URI url, boolean photo, boolean animation) {
+        public Attachment(URI url, boolean photo) { this(url, photo, false); }
         String extension(byte[] header) throws ExtractionException {
             if (header.length == 12) {
                 if (!photo && new String(header, 4, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("ftyp")) return "mp4";
@@ -50,7 +51,7 @@ public record MediaFiles(Transport transport) {
     public Path download(List<Attachment> items, Path dir, boolean singleVideo) throws IOException, InterruptedException {
         if (items.isEmpty()) throw new ExtractionException(NO_MEDIA);
         if (singleVideo && (items.size() != 1 || items.getFirst().photo)) throw new ExtractionException(INVALID_TRACK);
-        Path file = dir.resolve(singleVideo ? "video.mp4" : "attachments.zip");
+        Path file = dir.resolve(!singleVideo ? "attachments.zip" : items.getFirst().animation ? "animation.mp4" : "video.mp4");
         long remaining = LIMIT;
         byte[] buffer = new byte[65536];
         long deadline = System.nanoTime() + java.time.Duration.ofMinutes(5).toNanos();
@@ -63,7 +64,7 @@ public record MediaFiles(Transport transport) {
                     in.mark(12);
                     String extension = item.extension(in.readNBytes(12));
                     in.reset();
-                    String name = "%02d-%s.%s".formatted(++index, item.photo ? "photo" : "video", extension);
+                    String name = "%02d-%s.%s".formatted(++index, item.photo ? "photo" : item.animation ? "animation" : "video", extension);
                     if (zip != null) zip.putNextEntry(new ZipEntry(name));
                     for (int n; (n = in.read(buffer)) != -1;) {
                         if (Thread.interrupted()) throw new InterruptedException();

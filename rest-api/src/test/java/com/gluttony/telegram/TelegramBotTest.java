@@ -63,6 +63,8 @@ class TelegramBotTest {
                 byte[] response = (path.endsWith("/sendPhoto")
                         ? "{\"ok\":true,\"result\":{\"photo\":[{\"file_id\":\"reusable-id\"}]}}"
                         : "{\"ok\":true,\"result\":[]}").getBytes();
+                if (path.endsWith("/sendAnimation"))
+                    response = "{\"ok\":true,\"result\":{\"animation\":{\"file_id\":\"cached-gif\"}}}".getBytes();
                 if (audioTest && path.endsWith("/sendMessage"))
                     response = ("{\"ok\":true,\"result\":{\"message_id\":" + (++promptId) + "}}").getBytes();
                 if (path.endsWith("/sendAudio"))
@@ -424,17 +426,50 @@ class TelegramBotTest {
     }
 
     @Test
-    void twitterPostUsesChatTextAndGifUsesVideo() throws Exception {
+    void captionAndHiddenLinkReuseAnimation() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            var msg = (tools.jackson.databind.node.ObjectNode) message(42, "private", "");
+            msg.remove("text");
+            msg.put("caption", "🎵 гифка и https://x.com/test/status/1");
+            msg.putArray("caption_entities").addObject().put("type", "text_link").put("offset", 3)
+                    .put("length", 5).put("url", "https://x.com/test/status/2");
+            bot.handle(msg);
+            next("sendMessage");
+            assertTrue(next("sendAnimation").contains("ftyp"));
+            bot.handle(message(43, "private", "вот: https://x.com/test/status/2!"));
+            next("sendMessage");
+            assertTrue(next("sendAnimation").contains("cached-gif"));
+        }
+    }
+
+    @Test
+    void mixedPostKeepsAnimationSeparate() throws Exception {
+        var path = storage.create(java.util.UUID.randomUUID()).resolve("mixed.zip");
+        try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(path))) {
+            for (String name : List.of("01-photo.jpg","02-animation.mp4","03-video.mp4")) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                zip.write(name.endsWith("jpg") ? new byte[12] : clip);
+                zip.closeEntry();
+            }
+        }
+        api().album(42, path, "test-caption");
+        assertTrue(next("sendPhoto").contains("test-caption"));
+        assertFalse(next("sendAnimation").contains("test-caption"));
+        assertTrue(next("sendVideo").contains("supports_streaming"));
+    }
+
+    @Test
+    void twitterPostUsesChatTextAndGifUsesAnimation() throws Exception {
         try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
             bot.handle(message(42, "private", "https://x.com/test/status/1"));
             String post = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
             assertTrue(post.contains("Привет из X &lt;b&gt;") && post.contains("<b>𝕏  ·  A &amp; B</b>"));
             assertTrue(post.contains("https://x.com/test/status/1") && post.contains("@test"));
             assertFalse(post.contains("sendDocument"));
-            bot.handle(message(42, "private", "https://twitter.com/test/status/2"));
+            bot.handle(message(42, "private", "Смотри https://example.com/abc и (https://twitter.com/test/status/2), ещё https://x.com/test/status/1"));
             String gif = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
-            assertTrue(gif.contains("sendVideo") && gif.contains("ftypisom") && gif.contains("Моя GIF"));
-            assertTrue(gif.contains("supports_streaming") && gif.contains("avc1"));
+            assertTrue(gif.contains("sendAnimation") && gif.contains("ftypisom") && gif.contains("Моя GIF"));
+            assertTrue(!gif.contains("supports_streaming") && gif.contains("name=\"animation\"") && gif.contains("avc1"));
             assertTrue(gif.indexOf("moov") < gif.indexOf("mdat"));
             assertFalse(gif.contains("sendDocument"));
             assertTrue(gif.contains("name=\"caption\"") && gif.contains("https://x.com/i/status/2"));

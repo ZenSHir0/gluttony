@@ -25,12 +25,12 @@ final class TelegramAlbum {
                     for (int i = 0; i < count; i++) {
                         var entry = entries.nextElement();
                         String name = entry.getName();
-                        if (!name.matches("[0-9]+-(photo[.](jpg|png|webp)|video[.]mp4)"))
+                        if (!name.matches("[0-9]+-(photo[.](jpg|png|webp)|(video|animation)[.]mp4)"))
                             throw new IOException("Unexpected attachment");
                         boolean video = name.endsWith(".mp4");
                         if (entry.getSize() <= 0 || entry.getSize() > (video ? 500L * 1024 * 1024 : 50_000_000L))
                             throw new IOException("Invalid attachment size");
-                        Path file = Files.createTempFile(archive.getParent(), "tg-", name.substring(name.lastIndexOf('.')));
+                        Path file = Files.createTempFile(archive.getParent(), "tg-", name.endsWith("-animation.mp4") ? "-animation.mp4" : name.substring(name.lastIndexOf('.')));
                         temporary.add(file);
                         try (var in = zip.getInputStream(entry); var out = Files.newOutputStream(file)) {
                             in.transferTo(out);

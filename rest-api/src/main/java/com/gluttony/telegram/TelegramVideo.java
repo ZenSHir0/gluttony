@@ -14,7 +14,8 @@ final class TelegramVideo {
             "Video: h264 .*?yuv420p[(,].*? (\\d+)x(\\d+) .*?(\\d+) kb/s, ([0-9.]+) fps");
 
     static Path prepare(String ffmpeg, Path input) throws IOException {
-        Path output = Files.createTempFile(input.getParent(), "stream-", ".mp4");
+        boolean animation = input.getFileName().toString().endsWith("animation.mp4");
+        Path output = Files.createTempFile(input.getParent(), "stream-", animation ? "-animation.mp4" : ".mp4");
         boolean ready = false;
         try {
             long queued = System.nanoTime();
@@ -25,7 +26,8 @@ final class TelegramVideo {
                         "-threads", "1", "-i", input.toAbsolutePath().toString());
                 String info = run(base, true);
                 var command = new ArrayList<>(base);
-                command.addAll(List.of("-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"));
+                command.addAll(List.of("-map", "0:V:0", "-map_metadata", "-1", "-map_chapters", "-1"));
+                if (!animation) command.addAll(List.of("-map", "0:a:0?"));
                 int bitrate = videoBudget(info);
                 boolean copyVideo = compatible(info) && Files.size(input) <= 49_000_000L;
                 if (copyVideo) {
@@ -36,10 +38,12 @@ final class TelegramVideo {
                             "-fpsmax", "30", "-pix_fmt", "yuv420p", "-c:v", "libopenh264", "-threads", "1",
                             "-g", "60", "-b:v", bitrate + "k", "-maxrate", Math.min(5000, bitrate * 3 / 2) + "k", "-bufsize", "5M"));
                 }
-                String audio = stream(info, "Audio:");
+                String audio = animation ? "" : stream(info, "Audio:");
                 boolean copyAudio = (copyVideo || bitrate == 3500) && audio.contains("Audio: aac (LC)")
                         && (audio.contains(" stereo") || audio.contains(" mono"));
-                if (copyAudio) {
+                if (animation) {
+                    command.add("-an");
+                } else if (copyAudio) {
                     command.addAll(List.of("-c:a", "copy"));
                 } else {
                     command.addAll(List.of("-c:a", "aac", "-ac", "2", "-b:a", "128k"));
