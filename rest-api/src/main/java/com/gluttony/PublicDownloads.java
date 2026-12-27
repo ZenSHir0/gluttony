@@ -54,13 +54,38 @@ public class PublicDownloads {
     @ResponseStatus(NOT_FOUND)
     void missing() {}
 
-    @GetMapping("/d/{token:[A-Za-z0-9_-]{43}}")
+    private static final String LINK = "/d/{token:[A-Za-z0-9_-]{43}}";
+
+    @GetMapping(value = LINK + "/watch", produces = "text/html;charset=UTF-8")
+    String watch(@PathVariable("token") String token, HttpServletResponse response) {
+        headers(response);
+        var id = jobs.resolveLink(token);
+        if (jobs.status(id).format() != com.gluttony.core.Format.MP4) throw new NoSuchElementException();
+        response.setHeader("Content-Security-Policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'");
+        return """
+                <!doctype html><html lang="ru"><head><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>Gluttony · Видео</title>
+                <meta property="og:title" content="Gluttony · Видео">
+                <meta property="og:type" content="video.other">
+                <meta property="og:url" content="$BASE/watch">
+                <meta property="og:video" content="$BASE/video.mp4">
+                <meta property="og:video:secure_url" content="$BASE/video.mp4">
+                <meta property="og:video:type" content="video/mp4">
+                <style>
+                body{margin:0;background:#101114;color:white;font:16px system-ui;display:grid;min-height:100dvh;place-content:center;gap:16px}
+                video{width:100vw;max-height:80dvh;background:black}
+                a{justify-self:center;padding:12px 24px;border-radius:20px;background:#224c82;color:white;text-decoration:none}
+                </style></head><body>
+                <video controls playsinline preload="metadata" src="$BASE/video.mp4"></video>
+                <a href="$BASE">Скачать MP4</a></body></html>
+                """.replace("$BASE", org.springframework.web.util.HtmlUtils.htmlEscape(origin + "/d/" + token));
+    }
+
+    @GetMapping({LINK, LINK + "/video.mp4"})
     void download(@PathVariable("token") String token, HttpServletRequest request,
                   HttpServletResponse response) throws IOException {
-        response.setHeader("Cache-Control", "private, no-store");
-        response.setHeader("Referrer-Policy", "no-referrer");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        if (!enabled()) throw new NoSuchElementException();
+        headers(response);
         UUID id = jobs.resolveLink(token);
         if (!transfers.tryAcquire()) {
             response.setHeader("Retry-After", "5");
@@ -74,8 +99,18 @@ public class PublicDownloads {
         }
     }
 
+    private void headers(HttpServletResponse response) {
+        response.setHeader("X-Robots-Tag", "noindex, nofollow");
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        if (!enabled()) throw new NoSuchElementException();
+    }
+
     private void transfer(UUID id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         var format = jobs.status(id).format();
+        boolean inline = request.getRequestURI().endsWith("/video.mp4");
+        if (inline && format != com.gluttony.core.Format.MP4) throw new NoSuchElementException();
         jobs.withFile(id, path -> {
             try (var file = FileChannel.open(path)) {
                 long size = file.size();
@@ -99,9 +134,10 @@ public class PublicDownloads {
                 }
                 long remaining = end - start + 1;
                 response.setContentType(format.mime);
-                response.setHeader("Content-Disposition", "attachment; filename=\"gluttony." + format.extension() + "\"");
+                response.setHeader("Content-Disposition", (inline ? "inline" : "attachment") + "; filename=\"gluttony." + format.extension() + "\"");
                 response.setContentLengthLong(remaining);
                 if ("HEAD".equals(request.getMethod())) return;
+                if (inline) jobs.keepPlaying(id);
                 file.position(start);
                 var buffer = ByteBuffer.allocate(65536);
                 while (remaining > 0) {

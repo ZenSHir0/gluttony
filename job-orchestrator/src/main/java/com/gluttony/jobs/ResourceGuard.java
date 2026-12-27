@@ -12,10 +12,12 @@ final class ResourceGuard {
     interface Probe { Space read() throws IOException; }
     interface Lease extends AutoCloseable { void close(); }
 
-    static final class Busy extends RejectedExecutionException {
+    static class Busy extends RejectedExecutionException {
         Busy() { super("Resource pressure"); }
         Busy(Exception cause) { super("Cannot check resources", cause); }
     }
+
+    static final class VolumeFull extends Busy {}
 
     private final Probe probe;
     private long reserved;
@@ -45,9 +47,10 @@ final class ResourceGuard {
         try {
             var s = probe.read();
             if (s.availableRam < 350 * MIB || s.systemFree < 2048 * MIB
-                    || s.capacity <= 0 || s.capacity > 4096 * MIB
-                    || s.free - reserved < Math.max(bytes, s.capacity * 15 / 100))
-                throw new Busy();
+                    || s.capacity <= 0 || s.capacity > 4096 * MIB) throw new Busy();
+            long required = Math.max(bytes, s.capacity * 15 / 100);
+            if (s.free < required) throw new VolumeFull();
+            if (s.free - reserved < required) throw new Busy();
         } catch (IOException | NumberFormatException e) {
             throw new Busy(e);
         }

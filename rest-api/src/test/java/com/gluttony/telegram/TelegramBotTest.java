@@ -607,7 +607,9 @@ class TelegramBotTest {
         try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, "https://ruccola.site"))) {
             bot.handle(message(42, "private", "https://youtu.be/big-valid"));
             next("sendMessage");
-            assertTrue(next("sendMessage").contains("https://ruccola.site/d/"));
+            var message = next("sendMessage");
+            assertTrue(message.contains("https://ruccola.site/d/") && message.contains("web_app")
+                    && message.contains("/watch") && message.contains("link_preview_options"));
         }
     }
 

@@ -45,9 +45,19 @@ public final class Jobs implements AutoCloseable {
     private final Mp3Encoder encoder;
     private final TempStorage storage;
     private final Duration ttl;
-    private final ResourceGuard resources = ResourceGuard.configured();
+    private final ResourceGuard resources;
+    private final java.time.Clock clock;
+    private final ConcurrentMap<UUID, Instant> playingUntil = new ConcurrentHashMap<>();
+    private final Object reservationLock = new Object();
 
     public Jobs(ExtractorRegistry registry, Mp3Encoder encoder, TempStorage storage, int threads, Duration ttl) {
+        this(registry, encoder, storage, threads, ttl, ResourceGuard.configured(), java.time.Clock.systemUTC());
+    }
+
+    Jobs(ExtractorRegistry registry, Mp3Encoder encoder, TempStorage storage, int threads, Duration ttl,
+         ResourceGuard resources, java.time.Clock clock) {
+        this.resources = resources;
+        this.clock = clock;
         this.registry = registry;
         this.encoder = encoder;
         this.storage = storage;
@@ -69,7 +79,12 @@ public final class Jobs implements AutoCloseable {
         Format format = requested == null ? extractor.defaultFormat(url) : requested;
         if (format != null && !extractor.accepts(url, format)) throw new IllegalArgumentException("Unsupported format");
         if (entries.size() >= 512) throw new RejectedExecutionException("Too many retained jobs");
-        resources.check(format);
+        try {
+            resources.check(format);
+        } catch (ResourceGuard.VolumeFull pressure) {
+            // Evict only when a worker starts the job, never on a full queue.
+            if (entries.values().stream().noneMatch(this::candidate)) throw pressure;
+        }
         UUID id = UUID.randomUUID();
         Status status = new Status(id, State.QUEUED, format);
         entries.put(id, new Entry(status, null, Instant.MAX));
@@ -83,10 +98,36 @@ public final class Jobs implements AutoCloseable {
         return status;
     }
 
+    private boolean candidate(Entry entry) {
+        return entry.status.state() == State.READY && entry.status.format() == Format.MP4
+                && !clock.instant().isBefore(entry.expires.minus(ttl).plusSeconds(30));
+    }
+
+    private ResourceGuard.Lease reserve(Format format) {
+        synchronized (reservationLock) {
+            try {
+                return resources.reserve(format);
+            } catch (ResourceGuard.VolumeFull pressure) {
+                // All jobs have the same TTL, so ordering by expiry gives oldest completion first.
+                var oldest = entries.values().stream().filter(this::candidate)
+                        .sorted(java.util.Comparator.comparing(Entry::expires)).toList();
+                for (Entry entry : oldest) {
+                    if (!remove(entry.status.id(), entry, true)) continue;
+                    try {
+                        return resources.reserve(format);
+                    } catch (ResourceGuard.VolumeFull stillFull) {
+                        // Only the media volume can benefit from another eviction.
+                    }
+                }
+                throw pressure;
+            }
+        }
+    }
+
     private void run(UUID id, Extractor extractor, URI url, Format format, long submitted) {
         long started = System.nanoTime();
         entries.put(id, new Entry(new Status(id, State.RUNNING, format), null, Instant.MAX));
-        try (var reservation = resources.reserve(format)) {
+        try (var reservation = reserve(format)) {
             Path dir = storage.create(id);
             if (!resources.enabled() && Files.getFileStore(dir).getUsableSpace() < 2L * 1024 * 1024 * 1024)
                 throw new ExtractionException(ExtractionException.Reason.LOW_DISK);
@@ -98,9 +139,9 @@ public final class Jobs implements AutoCloseable {
                     "timing job=" + id + " extractor=" + extractor.getClass().getSimpleName()
                     + " queueMs=" + (started - submitted) / 1_000_000 + " fetchMs=" + (fetched - started) / 1_000_000
                     + " processingMs=" + (System.nanoTime() - fetched) / 1_000_000 + " bytes=" + Files.size(result));
-            entries.put(id, new Entry(new Status(id, State.READY, format), result, Instant.now().plus(ttl), source.post()));
+            entries.put(id, new Entry(new Status(id, State.READY, format), result, clock.instant().plus(ttl), source.post()));
         } catch (ResourceGuard.Busy e) {
-            entries.put(id, new Entry(new Status(id, State.FAILED, format, "BUSY"), null, Instant.now().plus(ttl)));
+            entries.put(id, new Entry(new Status(id, State.FAILED, format, "BUSY"), null, clock.instant().plus(ttl)));
         } catch (Exception e) {
             try {
                 storage.delete(id);
@@ -114,13 +155,13 @@ public final class Jobs implements AutoCloseable {
                 summary += " " + failure.diagnostic();
             }
             System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, summary, e);
-            entries.put(id, new Entry(new Status(id, State.FAILED, format, error), null, Instant.now().plus(ttl)));
+            entries.put(id, new Entry(new Status(id, State.FAILED, format, error), null, clock.instant().plus(ttl)));
         }
     }
 
     private Entry find(UUID id) {
         Entry entry = entries.get(id);
-        if (entry == null || !Instant.now().isBefore(entry.expires)) throw new NoSuchElementException();
+        if (entry == null || !clock.instant().isBefore(entry.expires)) throw new NoSuchElementException();
         return entry;
     }
 
@@ -176,20 +217,37 @@ public final class Jobs implements AutoCloseable {
         }
     }
 
+    // Range requests from one player can be separated by short idle periods.
+    public void keepPlaying(UUID id) {
+        Entry entry = find(id);
+        if (!entry.lock.isHeldByCurrentThread()) throw new IllegalStateException();
+        playingUntil.put(id, clock.instant().plusSeconds(120));
+    }
+
+    private boolean remove(UUID id, Entry entry, boolean pressure) {
+        if (entry.lock.isHeldByCurrentThread() || !entry.lock.tryLock()) return false;
+        try {
+            if (entries.get(id) != entry) return false;
+            if (pressure && clock.instant().isBefore(playingUntil.getOrDefault(id, Instant.MIN))) return false;
+            storage.delete(id);
+            entries.remove(id, entry);
+            playingUntil.remove(id);
+            Link link = links.remove(id);
+            if (link != null) tokens.remove(link.token);
+            if (pressure) System.getLogger(Jobs.class.getName()).log(System.Logger.Level.INFO,
+                    "Evicted MP4 job=" + id + " reason=volume-pressure");
+            return true;
+        } catch (IOException e) {
+            System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Cleanup failed", e);
+            return false;
+        } finally {
+            entry.lock.unlock();
+        }
+    }
+
     public void cleanup() {
         entries.forEach((id, entry) -> {
-            if (Instant.now().isBefore(entry.expires)) return;
-            if (!entry.lock.tryLock()) return;
-            try {
-                storage.delete(id);
-                entries.remove(id, entry);
-                Link link = links.remove(id);
-                if (link != null) tokens.remove(link.token);
-            } catch (IOException e) {
-                System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, "Cleanup failed", e);
-            } finally {
-                entry.lock.unlock();
-            }
+            if (!clock.instant().isBefore(entry.expires)) remove(id, entry, false);
         });
     }
 

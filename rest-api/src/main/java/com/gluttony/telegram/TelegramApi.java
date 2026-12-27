@@ -63,8 +63,24 @@ final class TelegramApi implements AutoCloseable {
         }
     }
 
-    void downloadButton(long chat, String text, String url) throws IOException {
+    void downloadButton(long chat, String text, String url, boolean video) throws IOException {
         var button = Map.of("text", com.gluttony.core.Messages.text("download.button"), "url", url);
+        if (video) {
+            String watch = url + "/watch";
+            String label = com.gluttony.core.Messages.text("download.watch");
+            var play = Map.of("text", label, "web_app", Map.of("url", watch));
+            try {
+                request("sendMessage", Map.of("chat_id", chat, "text", text,
+                        "link_preview_options", Map.of("url", watch, "prefer_large_media", true, "show_above_text", true),
+                        "reply_markup", Map.of("inline_keyboard", java.util.List.of(java.util.List.of(play, button)))));
+            } catch (IOException e) {
+                if (!"Telegram HTTP 400".equals(e.getMessage())) throw e;
+                var fallback = Map.of("text", label, "url", watch);
+                request("sendMessage", Map.of("chat_id", chat, "text", text,
+                        "reply_markup", Map.of("inline_keyboard", java.util.List.of(java.util.List.of(fallback, button)))));
+            }
+            return;
+        }
         request("sendMessage", Map.of("chat_id", chat, "text", text,
                 "reply_markup", Map.of("inline_keyboard", java.util.List.of(java.util.List.of(button)))));
     }

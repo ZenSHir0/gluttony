@@ -395,9 +395,10 @@ public final class TelegramBot implements AutoCloseable {
         }
         var link = downloads.issue(job);
         long seconds = java.time.Duration.between(java.time.Instant.now(), link.expiresAt()).toSeconds();
-        api.downloadButton(chat, text("download.ready")
+        boolean video = jobs.status(job).format() == Format.MP4;
+        api.downloadButton(chat, text(video ? "download.video" : "download.ready")
                 .replace("{size}", String.format(java.util.Locale.ROOT, "%.1f", size / 1_000_000.0))
-                .replace("{minutes}", Long.toString(Math.max(1, (seconds + 59) / 60))), link.url());
+                .replace("{minutes}", Long.toString(Math.max(1, (seconds + 59) / 60))), link.url(), video);
     }
 
     public void close() {

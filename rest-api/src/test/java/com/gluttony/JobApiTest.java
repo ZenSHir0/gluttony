@@ -280,7 +280,7 @@ class JobApiTest {
                 return;
             }
             assertEquals(200, file.statusCode());
-            if (link.equals("on.soundcloud.com/example")) {
+            if (link.equals("on.soundcloud.com/example") || expected.equals("MP4")) {
                 var issue = HttpRequest.newBuilder(URI.create(job + "/link"))
                         .POST(HttpRequest.BodyPublishers.noBody()).build();
                 var issued = client.send(issue, HttpResponse.BodyHandlers.ofString());
@@ -293,6 +293,20 @@ class JobApiTest {
                 String origin = "http://127.0.0.1:" + port;
                 var local = URI.create(origin + publicUrl.getPath());
                 var bytes = HttpResponse.BodyHandlers.ofByteArray();
+                var player = client.send(HttpRequest.newBuilder(URI.create(local + "/watch")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                var stream = client.send(HttpRequest.newBuilder(URI.create(local + "/video.mp4"))
+                        .header("Range", "bytes=0-1").build(), bytes);
+                if (expected.equals("MP4")) {
+                    assertEquals(200, player.statusCode());
+                    assertTrue(player.body().contains("<video controls") && player.body().contains(publicUrl + "/video.mp4"));
+                    assertEquals(206, stream.statusCode());
+                    assertTrue(stream.headers().firstValue("Content-Disposition").orElseThrow().startsWith("inline"));
+                    assertArrayEquals(java.util.Arrays.copyOf(file.body(), 2), stream.body());
+                } else {
+                    assertEquals(404, player.statusCode());
+                    assertEquals(404, stream.statusCode());
+                }
                 var whole = client.send(HttpRequest.newBuilder(local).build(), bytes);
                 assertEquals(200, whole.statusCode());
                 assertArrayEquals(file.body(), whole.body());
