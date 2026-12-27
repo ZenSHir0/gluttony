@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import static com.gluttony.core.Messages.text;
 
 final class SoundCloudSearch {
-    record Track(URI url, String title, String artist, String thumbnail, boolean downloadable) {
+    record Track(URI url, String title, String artist, boolean downloadable) {
         String label() { return artist.isEmpty() ? title : artist + " — " + title; }
     }
     private record Choice(long chat, URI url, long created) {}
@@ -52,7 +52,7 @@ final class SoundCloudSearch {
             api.text(chat, text("sc.wait"));
             threads.execute(() -> {
                 try {
-                    var tracks = jobs.lookup(() -> find(term)).get();
+                    var tracks = jobs.lookup(() -> find(term, false)).get();
                     if (tracks.isEmpty()) api.text(chat, text("sc.empty"));
                     else api.tracks(chat, text("sc.results"), buttons(chat, tracks));
                 } catch (InterruptedException stopped) {
@@ -73,12 +73,13 @@ final class SoundCloudSearch {
         }
     }
 
-    List<Track> find(String query) throws IOException, InterruptedException {
+    List<Track> find(String query, boolean audioOnly) throws IOException, InterruptedException {
         try (var storage = new TempStorage()) {
             var dir = storage.create(UUID.randomUUID());
-            runner.run(dir, List.of("--yes-playlist", "--playlist-end", "5", "--flat-playlist",
+            String limit = audioOnly ? "50" : "5";
+            runner.run(dir, List.of("--yes-playlist", "--playlist-end", limit, "--flat-playlist",
                     "--simulate", "--skip-download", "--encoding", "utf-8", "--print",
-                    "%(.{id,webpage_url,title,uploader,license,thumbnails})j", "--", "scsearch5:" + query),
+                    "%(.{id,webpage_url,title,uploader,license})j", "--", "scsearch" + limit + ":" + query),
                     ExtractionException.Reason.LOOKUP_FAILED);
             var file = dir.resolve("track.txt");
             if (Files.size(file) > 65536) throw new IOException("Oversized search response");
@@ -96,14 +97,6 @@ final class SoundCloudSearch {
                 String artist = item.path("uploader").asString("").strip();
                 artist = artist.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
                 if (artist.codePointCount(0, artist.length()) > 48) artist = artist.substring(0, artist.offsetByCodePoints(0, 48));
-                String image = "";
-                for (var cover : item.path("thumbnails")) {
-                    if ("large".equals(cover.path("id").asString(""))) {
-                        image = cover.path("url").asString("");
-                        break;
-                    }
-                }
-                if (!image.matches("https://i[0-9]+[.]sndcdn[.]com/[A-Za-z0-9_.-]+")) image = "";
                 name = name.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
                 if (name.codePointCount(0, name.length()) > 55) name = name.substring(0, name.offsetByCodePoints(0, 54)) + "…";
                 boolean allowed = false;
@@ -116,7 +109,8 @@ final class SoundCloudSearch {
                         // Only offer the original page.
                     }
                 }
-                tracks.add(new Track(url, name, artist, image, allowed));
+                if (audioOnly && !allowed) continue;
+                tracks.add(new Track(url, name, artist, allowed));
                 if (tracks.size() == 5) break;
             }
             return tracks;

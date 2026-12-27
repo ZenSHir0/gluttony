@@ -24,6 +24,10 @@ public class PublicDownloads {
     private final java.util.concurrent.Semaphore transfers = new java.util.concurrent.Semaphore(4);
     private final Jobs jobs;
     private final String origin;
+    private record AudioTicket(Instant expires, java.util.concurrent.FutureTask<UUID> task) {}
+    private final java.util.LinkedHashMap<String, AudioTicket> tickets = new java.util.LinkedHashMap<>();
+    private final java.security.SecureRandom random = new java.security.SecureRandom();
+    private final java.util.concurrent.Semaphore preparing = new java.util.concurrent.Semaphore(2);
 
     public PublicDownloads(Jobs jobs, @Value("${gluttony.publicorigin:}") String origin) {
         this.jobs = jobs;
@@ -56,6 +60,62 @@ public class PublicDownloads {
 
     private static final String LINK = "/d/{token:[A-Za-z0-9_-]{43}}";
 
+    // Telegram may request HEAD, GET and ranges for one result. Start at most one job per token.
+    public String offerAudio(java.util.concurrent.Callable<UUID> start) {
+        if (!enabled()) throw new IllegalStateException();
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String token = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        synchronized (tickets) {
+            if (tickets.size() >= 1024) tickets.pollFirstEntry();
+            tickets.put(token, new AudioTicket(Instant.now().plusSeconds(900), new java.util.concurrent.FutureTask<>(start)));
+        }
+        return origin + "/d/" + token + "/audio.mp3";
+    }
+
+    @GetMapping(LINK + "/audio.mp3")
+    void audio(@PathVariable("token") String token, HttpServletRequest request,
+               HttpServletResponse response) throws IOException {
+        headers(response);
+        AudioTicket ticket;
+        synchronized (tickets) {
+            ticket = tickets.get(token);
+        }
+        if (ticket == null || !Instant.now().isBefore(ticket.expires)) throw new NoSuchElementException();
+        if (!preparing.tryAcquire()) {
+            response.setHeader("Retry-After", "3");
+            response.setStatus(429);
+            return;
+        }
+        UUID id;
+        try {
+            ticket.task.run();
+            id = ticket.task.get();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(40);
+            while (true) {
+                var status = jobs.status(id);
+                if (status.format() != com.gluttony.core.Format.MP3 || status.state() == Jobs.State.FAILED)
+                    throw new NoSuchElementException();
+                if (status.state() == Jobs.State.READY) break;
+                if (System.nanoTime() >= deadline) {
+                    response.setStatus(503);
+                    return;
+                }
+                Thread.sleep(150);
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            response.setStatus(503);
+            return;
+        } catch (java.util.concurrent.ExecutionException busy) {
+            response.setStatus(503);
+            return;
+        } finally {
+            preparing.release();
+        }
+        serve(id, request, response);
+    }
+
     @GetMapping(value = LINK + "/watch", produces = "text/html;charset=UTF-8")
     String watch(@PathVariable("token") String token, HttpServletResponse response) {
         headers(response);
@@ -86,7 +146,10 @@ public class PublicDownloads {
     void download(@PathVariable("token") String token, HttpServletRequest request,
                   HttpServletResponse response) throws IOException {
         headers(response);
-        UUID id = jobs.resolveLink(token);
+        serve(jobs.resolveLink(token), request, response);
+    }
+
+    private void serve(UUID id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (!transfers.tryAcquire()) {
             response.setHeader("Retry-After", "5");
             response.setStatus(429);
@@ -109,8 +172,9 @@ public class PublicDownloads {
 
     private void transfer(UUID id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         var format = jobs.status(id).format();
-        boolean inline = request.getRequestURI().endsWith("/video.mp4");
-        if (inline && format != com.gluttony.core.Format.MP4) throw new NoSuchElementException();
+        boolean video = request.getRequestURI().endsWith("/video.mp4");
+        boolean inline = video || request.getRequestURI().endsWith("/audio.mp3");
+        if (video && format != com.gluttony.core.Format.MP4) throw new NoSuchElementException();
         jobs.withFile(id, path -> {
             try (var file = FileChannel.open(path)) {
                 long size = file.size();
@@ -137,7 +201,7 @@ public class PublicDownloads {
                 response.setHeader("Content-Disposition", (inline ? "inline" : "attachment") + "; filename=\"gluttony." + format.extension() + "\"");
                 response.setContentLengthLong(remaining);
                 if ("HEAD".equals(request.getMethod())) return;
-                if (inline) jobs.keepPlaying(id);
+                if (video) jobs.keepPlaying(id);
                 file.position(start);
                 var buffer = ByteBuffer.allocate(65536);
                 while (remaining > 0) {

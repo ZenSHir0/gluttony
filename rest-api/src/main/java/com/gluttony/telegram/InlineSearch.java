@@ -9,13 +9,12 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.*;
 import java.util.concurrent.*;
-import static com.gluttony.core.Messages.text;
 
 final class InlineSearch {
     private static final System.Logger LOG = System.getLogger(InlineSearch.class.getName());
-    private record Choice(long user, SoundCloudSearch.Track track, long created) {}
+
     private record Key(long user, URI track) {}
-    private final Map<String,Choice> choices = new LinkedHashMap<>();
+
     private final Map<Key,String> audio = new LinkedHashMap<>();
     private final Map<Long,String> latest = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(3);
@@ -74,7 +73,7 @@ final class InlineSearch {
         if (!slots.tryAcquire(1200, TimeUnit.MILLISECONDS)) return List.of();
         try {
             if (!id.equals(latest.get(user))) return List.of();
-            var future = jobs.lookup(() -> id.equals(latest.get(user)) ? search.find(term)
+            var future = jobs.lookup(() -> id.equals(latest.get(user)) ? search.find(term, true)
                     : List.<SoundCloudSearch.Track>of());
             try {
                 return future.get(7, TimeUnit.SECONDS);
@@ -92,63 +91,41 @@ final class InlineSearch {
         List<Map<String,Object>> rows = new ArrayList<>();
         for (var track : tracks) {
             String id = UUID.randomUUID().toString();
+            if (!track.downloadable()) continue;
             String file = audio.get(new Key(user, track.url()));
-            if (track.downloadable() && file != null) {
+            if (file != null) {
                 rows.add(Map.of("type", "audio", "id", id, "audio_file_id", file));
-                continue;
+            } else if (downloads.enabled()) {
+                var url = downloads.offerAudio(() -> startAudio(user, track.url()));
+                rows.add(Map.of("type", "audio", "id", id, "audio_url", url,
+                        "title", track.title(), "performer", track.artist()));
             }
-            boolean prepare = track.downloadable() && downloads.enabled();
-            if (prepare) {
-                if (choices.size() >= 1024) choices.remove(choices.keySet().iterator().next());
-                choices.put(id, new Choice(user, track, System.nanoTime()));
-            }
-            var row = new HashMap<String,Object>();
-            row.put("id", id);
-            row.put("type", "article");
-            row.put("title", track.title());
-            String kind = text(prepare ? "sc.inline.audio" : "sc.inline.link");
-            row.put("description", track.artist().isEmpty() ? kind : track.artist() + " · " + kind);
-            if (!track.thumbnail().isEmpty()) row.put("thumbnail_url", track.thumbnail());
-            row.put("input_message_content", Map.of("message_text", track.label() + "\n" + track.url()));
-            // The keyboard makes Telegram include inline_message_id in chosen_inline_result.
-            var button = Map.of("text", text("sc.inline.open"), "url", track.url().toString());
-            row.put("reply_markup", Map.of("inline_keyboard", List.of(List.of(button))));
-            rows.add(row);
         }
         return rows;
     }
 
-    void chosen(long user, JsonNode update) {
-        String message = update.path("inline_message_id").asString("");
-        String id = update.path("result_id").asString("");
-        Choice choice;
-        synchronized (this) {
-            choice = choices.get(id);
-            if (message.isBlank() || choice == null || choice.user != user
-                    || System.nanoTime() - choice.created > TimeUnit.MINUTES.toNanos(15)) return;
-        }
-        if (shared.check(user) != MessageBudget.Decision.ACCEPT) return;
-        threads.execute(() -> {
-            SharedRequests.Work work = null;
-            try {
-                work = shared.join(jobs, choice.track.url(), Format.MP3, user);
-                while (true) {
-                    switch (jobs.status(work.job).state()) {
-                        case QUEUED, RUNNING -> Thread.sleep(250);
-                        case FAILED -> { return; }
-                        case READY -> {
-                            api.inlineAudio(message, downloads.issue(work.job).url(), choice.track);
-                            return;
+    private UUID startAudio(long user, URI track) {
+        if (shared.check(user) != MessageBudget.Decision.ACCEPT) throw new RejectedExecutionException();
+        var work = shared.join(jobs, track, Format.MP3, user);
+        try {
+            threads.execute(() -> {
+                try {
+                    while (true) {
+                        switch (jobs.status(work.job).state()) {
+                            case QUEUED, RUNNING -> Thread.sleep(250);
+                            case READY, FAILED -> { return; }
                         }
                     }
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    shared.leave(work, user);
                 }
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-            } catch (IOException | RuntimeException unavailable) {
-                LOG.log(System.Logger.Level.DEBUG, "Inline audio unavailable, keeping SoundCloud link");
-            } finally {
-                if (work != null) shared.leave(work, user);
-            }
-        });
+            });
+        } catch (RejectedExecutionException stopped) {
+            shared.leave(work, user);
+            throw stopped;
+        }
+        return work.job;
     }
 }

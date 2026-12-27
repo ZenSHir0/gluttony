@@ -121,13 +121,11 @@ public final class TelegramBot implements AutoCloseable {
 
     void dispatch(JsonNode update) {
         try {
-            if (update.has("inline_query") || update.has("chosen_inline_result")) {
-                boolean query = update.has("inline_query");
-                var event = update.path(query ? "inline_query" : "chosen_inline_result");
+            if (update.has("inline_query")) {
+                var event = update.path("inline_query");
                 long user = event.path("from").path("id").asLong(0);
                 if (user <= 0 || (!open && user != owner) || event.path("from").path("is_bot").asBoolean(false)) return;
-                if (query) inline.query(user, event);
-                else inline.chosen(user, event);
+                inline.query(user, event);
             } else if (update.has("callback_query")) callback(update.path("callback_query"));
             else handle(update.path("message"));
         } catch (IOException | RuntimeException failedReply) {
@@ -253,6 +251,10 @@ public final class TelegramBot implements AutoCloseable {
         if (url == null && renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
         if (text.equals("/mp3") || text.equals("/mp4") || text.equals("/cancel")) {
             api.text(id, text("command." + text.substring(1) + (text.equals("/cancel") ? ".idle" : ".usage")));
+            return;
+        }
+        if (text.equals("/start scsearch")) {
+            api.text(id, text("sc.usage"));
             return;
         }
         if (text.equals("/id")) {

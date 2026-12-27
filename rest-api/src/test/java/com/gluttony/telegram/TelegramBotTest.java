@@ -406,11 +406,22 @@ class TelegramBotTest {
     }
 
     @Test
-    void inlineDebouncesAndReplacesOnlySelectedOwnCard() throws Exception {
+    void inlineEmptyOffersPrivateHelpWithoutSendingLinks() throws Exception {
+        try (var client = api()) {
+            client.inlineResults("empty", List.of());
+            String sent = next("answerInlineQuery");
+            var answer = json.readTree(sent.substring(sent.indexOf('{')));
+            assertEquals(0, answer.path("results").size());
+            assertEquals("scsearch", answer.path("button").path("start_parameter").asString());
+        }
+    }
+
+    @Test
+    void inlineReturnsOnlyNativeAudioAndDebounces() throws Exception {
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
             calls.incrementAndGet();
-            assertEquals("scsearch5:piano", args.getLast());
+            assertEquals("scsearch50:piano", args.getLast());
             Files.writeString(dir.resolve("track.txt"), """
                     {"id":"1","webpage_url":"https://soundcloud.com/one/test","title":"One","uploader":"Alice","license":"cc-zero","thumbnails":[{"id":"large","url":"https://i1.sndcdn.com/artworks-large.jpg"}]}
                     {"id":"2","webpage_url":"https://soundcloud.com/two/test","title":"Two","license":"NA"}
@@ -423,17 +434,11 @@ class TelegramBotTest {
             String sent = next("answerInlineQuery");
             var rows = json.readTree(sent.substring(sent.indexOf('{'))).path("results");
             assertEquals(1, calls.get());
-            assertEquals(2, rows.size());
-            assertTrue(rows.get(0).has("reply_markup"));
-            assertEquals("https://i1.sndcdn.com/artworks-large.jpg", rows.get(0).path("thumbnail_url").asString());
-            String chosen = """
-                    {"chosen_inline_result":{"from":{"id":%d},"inline_message_id":"%s","result_id":"%s"}}
-                    """;
-            bot.dispatch(json.readTree(chosen.formatted(43,"wrong",rows.get(0).path("id").asString())));
-            bot.dispatch(json.readTree(chosen.formatted(42,"wrong",rows.get(1).path("id").asString())));
-            bot.dispatch(json.readTree(chosen.formatted(42,"target",rows.get(0).path("id").asString())));
-            String edited = next("editMessageMedia");
-            assertTrue(edited.contains("target") && edited.contains("https://ruccola.site/d/"));
+            assertEquals(1, rows.size());
+            assertEquals("audio", rows.get(0).path("type").asString());
+            assertEquals("Alice", rows.get(0).path("performer").asString());
+            assertFalse(rows.get(0).has("input_message_content"));
+            assertTrue(rows.get(0).path("audio_url").asString().matches("https://ruccola[.]site/d/[A-Za-z0-9_-]{43}/audio[.]mp3"));
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS));
             bot.handle(message(42, "private", "https://soundcloud.com/one/test"));
             next("sendMessage");

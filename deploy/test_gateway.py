@@ -29,13 +29,12 @@ class TestGateway(unittest.TestCase):
         return bot
 
     def test_inline_respects_bans_and_never_subscribes(self):
-        for kind in ("inline_query", "chosen_inline_result"):
-            self.bot.handle({kind: {"from": {"id": 2}, "query": "/stop"}})
-        self.assertEqual(self.bridge.send.call_count, 2)
+        self.bot.handle({"inline_query": {"from": {"id": 2}, "query": "/stop"}})
+        self.assertEqual(self.bridge.send.call_count, 1)
         self.assertIsNone(self.bot.conn.execute("SELECT 1 FROM users WHERE id=2").fetchone())
         self.bot.handle(update(1, "/ban 2"))
         self.bot.handle({"inline_query": {"from": {"id": 2}, "query": "piano"}})
-        self.assertEqual(self.bridge.send.call_count, 2)
+        self.assertEqual(self.bridge.send.call_count, 1)
 
     def test_owner_only_once(self):
         self.bot.handle(update(2, "/stop"))

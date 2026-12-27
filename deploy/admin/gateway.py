@@ -108,7 +108,7 @@ class Admin:
         return {"text": label, "callback_data": "adm:" + data}
 
     def handle(self, update):
-        inline = update.get("inline_query") or update.get("chosen_inline_result")
+        inline = update.get("inline_query")
         if inline:
             sender = inline.get("from", {})
             uid = sender.get("id")
@@ -264,7 +264,7 @@ def main():
     while True:
         try:
             updates = call("getUpdates", offset=offset, timeout=25, limit=30,
-                           allowed_updates=["message","callback_query","inline_query","chosen_inline_result"])
+                           allowed_updates=["message","callback_query","inline_query"])
             for update in updates:
                 offset = update["update_id"] + 1
                 admin.handle(update)

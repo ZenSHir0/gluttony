@@ -200,6 +200,7 @@ class JobApiTest {
         }
     }
     @Autowired SoundCloudExtractor extractor;
+    @Autowired PublicDownloads downloads;
 
     @Test
     void recognizesSingleTrackLinks() {
@@ -293,6 +294,24 @@ class JobApiTest {
                 String origin = "http://127.0.0.1:" + port;
                 var local = URI.create(origin + publicUrl.getPath());
                 var bytes = HttpResponse.BodyHandlers.ofByteArray();
+                var starts = new java.util.concurrent.atomic.AtomicInteger();
+                String audioUrl = downloads.offerAudio(() -> {
+                    starts.incrementAndGet();
+                    return java.util.UUID.fromString(job.substring(job.lastIndexOf('/') + 1));
+                });
+                var audio = URI.create(origin + URI.create(audioUrl).getPath());
+                assertEquals(0, starts.get());
+                var probeAudio = client.send(HttpRequest.newBuilder(audio).HEAD().build(), bytes);
+                var track = client.send(HttpRequest.newBuilder(audio).build(), bytes);
+                assertEquals(1, starts.get());
+                if (expected.equals("MP3")) {
+                    assertEquals(200, probeAudio.statusCode());
+                    assertEquals(200, track.statusCode());
+                    assertEquals("audio/mpeg", track.headers().firstValue("Content-Type").orElseThrow());
+                    assertArrayEquals(file.body(), track.body());
+                } else {
+                    assertEquals(404, track.statusCode());
+                }
                 var player = client.send(HttpRequest.newBuilder(URI.create(local + "/watch")).build(),
                         HttpResponse.BodyHandlers.ofString());
                 var stream = client.send(HttpRequest.newBuilder(URI.create(local + "/video.mp4"))
