@@ -126,18 +126,19 @@ final class InlineSearch {
             boolean cached = item.task.isDone();
             while (id.equals(latest.get(user))) {
                 try {
-                    tracks = item.task.get(400, TimeUnit.MILLISECONDS);
+                    tracks = item.task.get(300, TimeUnit.MILLISECONDS);
                     outcome = cached ? "cached" : "complete";
                     break;
                 } catch (TimeoutException pending) {
                     long elapsed = System.nanoTime() - start;
-                    if (elapsed < TimeUnit.SECONDS.toNanos(3)) continue;
                     try {
                         tracks = search.partial(item.output);
                     } catch (IOException | tools.jackson.core.JacksonException writing) {
                         // The worker may have finished and removed its temporary directory.
                     }
-                    if (!tracks.isEmpty() || elapsed >= TimeUnit.MILLISECONDS.toNanos(6000)) {
+                    if (tracks.size() >= SoundCloudSearch.RESULT_LIMIT
+                            || (!tracks.isEmpty() && elapsed >= TimeUnit.SECONDS.toNanos(3))
+                            || elapsed >= TimeUnit.SECONDS.toNanos(6)) {
                         synchronized (searches) {
                             if (tracks.size() > item.partial.size()) item.partial = tracks;
                         }

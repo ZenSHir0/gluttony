@@ -17,6 +17,8 @@ import java.util.concurrent.*;
 import static com.gluttony.core.Messages.text;
 
 final class SoundCloudSearch {
+    static final int RESULT_LIMIT = 5;
+    private final ObjectMapper json = new ObjectMapper();
     record Track(URI url, String title, String artist, boolean downloadable) {
         String label() { return artist.isEmpty() ? title : artist + " — " + title; }
     }
@@ -76,7 +78,7 @@ final class SoundCloudSearch {
     List<Track> find(String query, boolean audioOnly, java.util.function.Consumer<java.nio.file.Path> output) throws IOException, InterruptedException {
         try (var storage = new TempStorage()) {
             var dir = storage.create(UUID.randomUUID());
-            String limit = audioOnly ? "50" : "5";
+            String limit = audioOnly ? "50" : Integer.toString(RESULT_LIMIT);
             output.accept(dir.resolve("track.txt"));
             runner.run(dir, List.of("--lazy-playlist", "--yes-playlist", "--playlist-end", limit, "--flat-playlist",
                     "--simulate", "--skip-download", "--encoding", "utf-8", "--print",
@@ -101,7 +103,6 @@ final class SoundCloudSearch {
 
     private List<Track> parse(List<String> lines, boolean audioOnly) {
         var tracks = new ArrayList<Track>();
-        var json = new ObjectMapper();
         for (String line : lines) {
             if (line.isBlank()) continue;
             var item = json.readTree(line);
@@ -128,7 +129,7 @@ final class SoundCloudSearch {
             }
             if (audioOnly && !allowed) continue;
             tracks.add(new Track(url, name, artist, allowed));
-            if (tracks.size() == 5) break;
+            if (tracks.size() == RESULT_LIMIT) break;
         }
         return tracks;
     }

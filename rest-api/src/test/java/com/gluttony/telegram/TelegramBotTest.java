@@ -453,6 +453,34 @@ class TelegramBotTest {
     }
 
     @Test
+    void inlineSendsFiveBeforeSlowSearchCompletes() throws Exception {
+        var written = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            var file = dir.resolve("track.txt");
+            String row = """
+                    {"id":"%1$d","webpage_url":"https://soundcloud.com/demo/song%1$d","title":"Track %1$d","license":"cc-zero"}
+                    """;
+            for (int i = 1; i <= 5; i++)
+                Files.writeString(file, row.formatted(i), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            written.countDown();
+            finish.await(8, TimeUnit.SECONDS);
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true, runner)) {
+            bot.dispatch(json.readTree("""
+                    {"inline_query":{"id":"fast","from":{"id":42},"query":"piano"}}
+                    """));
+            assertTrue(written.await(3, TimeUnit.SECONDS));
+            String sent = requests.poll(2, TimeUnit.SECONDS);
+            assertNotNull(sent, "Five matches should bypass the three-second wait");
+            assertTrue(sent.startsWith("/botTEST/answerInlineQuery "));
+            assertEquals(5, json.readTree(sent.substring(sent.indexOf('{'))).path("results").size());
+        } finally {
+            finish.countDown();
+        }
+    }
+
+    @Test
     void slowInlineSearchReturnsCompleteLinesAndReusesRunningSearch() throws Exception {
         var finish = new CountDownLatch(1);
         var calls = new java.util.concurrent.atomic.AtomicInteger();
