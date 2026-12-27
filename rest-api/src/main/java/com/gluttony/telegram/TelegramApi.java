@@ -114,14 +114,14 @@ final class TelegramApi implements AutoCloseable {
         return audioMessage;
     }
 
-    long renamed(long chat, Path file, String name) throws IOException {
+    long renamed(long chat, Path file, AudioTags tags) throws IOException {
         Path copy = java.nio.file.Files.createTempFile(file.getParent(), "rename-", ".mp3");
         List<Batch> sent;
         try {
             var process = new ProcessBuilder(ffmpeg, "-nostdin", "-v", "error", "-y",
                     "-protocol_whitelist", "file", "-i", file.toAbsolutePath().toString(),
                     "-map", "0:a:0", "-map", "0:v:0?", "-c", "copy", "-map_metadata", "-1",
-                    "-metadata", "title=" + name, "-id3v2_version", "3", copy.toAbsolutePath().toString())
+                    "-metadata", "title=" + tags.title(), "-metadata", "artist=" + tags.artist(), "-id3v2_version", "3", copy.toAbsolutePath().toString())
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             try {
                 if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) || process.exitValue() != 0)
@@ -132,7 +132,7 @@ final class TelegramApi implements AutoCloseable {
             } finally {
                 if (process.isAlive()) process.destroyForcibly();
             }
-            sent = sendFile(chat, copy, Format.MP3, null, name);
+            sent = sendFile(chat, copy, Format.MP3, null, tags);
         } finally {
             java.nio.file.Files.deleteIfExists(copy);
         }
@@ -152,7 +152,7 @@ final class TelegramApi implements AutoCloseable {
         }
     }
 
-    private List<Batch> sendFile(long chat, Path file, Format format, String caption, String name) throws IOException {
+    private List<Batch> sendFile(long chat, Path file, Format format, String caption, AudioTags renamed) throws IOException {
         String field = switch (format) {
             case MP3 -> "audio";
             case MP4 -> "video";
@@ -163,11 +163,11 @@ final class TelegramApi implements AutoCloseable {
         if (format == Format.MP4) fields += part(boundary, "supports_streaming", "true");
         if (caption != null) fields += captionFields(boundary, caption);
         if (format == Format.MP3) {
-            var tags = AudioTags.read(file.toAbsolutePath().getParent());
+            var tags = renamed != null ? renamed : AudioTags.read(file.toAbsolutePath().getParent());
             fields += part(boundary, "reply_markup", json.writeValueAsString(renameButton()));
-            String title = name == null ? tags.title() : name;
+            String title = tags.title();
             if (!title.isBlank()) fields += part(boundary, "title", title);
-            if (name == null && !tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
+            if (!tags.artist().isBlank()) fields += part(boundary, "performer", tags.artist());
         }
         var body = new ArrayList<HttpRequest.BodyPublisher>();
         body.add(ofString(fields));
@@ -177,7 +177,7 @@ final class TelegramApi implements AutoCloseable {
             body.add(ofFile(cover));
             body.add(ofString("\r\n"));
         }
-        String filename = (name == null ? "gluttony" : name) + "." + format.extension();
+        String filename = (renamed == null ? "gluttony" : renamed.title()) + "." + format.extension();
         String prefix = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
                 + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + format.mime + "\r\n\r\n";
         String method = "send" + Character.toUpperCase(field.charAt(0)) + field.substring(1);

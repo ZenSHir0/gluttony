@@ -33,6 +33,7 @@ class TelegramBotTest {
     private volatile boolean audioTest;
     private volatile boolean failAudio;
     private int audioId = 100;
+    private int promptId = 87;
 
     @BeforeAll
     static void makeVideo(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
@@ -63,7 +64,7 @@ class TelegramBotTest {
                         ? "{\"ok\":true,\"result\":{\"photo\":[{\"file_id\":\"reusable-id\"}]}}"
                         : "{\"ok\":true,\"result\":[]}").getBytes();
                 if (audioTest && path.endsWith("/sendMessage"))
-                    response = "{\"ok\":true,\"result\":{\"message_id\":88}}".getBytes();
+                    response = ("{\"ok\":true,\"result\":{\"message_id\":" + (++promptId) + "}}").getBytes();
                 if (path.endsWith("/sendAudio"))
                     response = ("{\"ok\":true,\"result\":{\"message_id\":" + (++audioId)
                             + ",\"audio\":{\"file_id\":\"cached-audio\"}}}").getBytes();
@@ -348,19 +349,25 @@ class TelegramBotTest {
             assertTrue(next("answerCallbackQuery").contains(com.gluttony.core.Messages.text("rename.expired")));
             bot.callback(renameClick(43, 102));
             next("answerCallbackQuery");
-            next("sendMessage");
+            assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("rename.artist").lines().findFirst().orElseThrow()));
+            var artist = message(43, "private", "AC/DC");
+            ((tools.jackson.databind.node.ObjectNode) artist).put("message_id", 98);
+            bot.handle(artist);
+            assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("rename.title").lines().findFirst().orElseThrow()));
             var reply = message(43, "private", "Новое имя.mp3");
             ((tools.jackson.databind.node.ObjectNode) reply).put("message_id", 99);
             bot.handle(reply);
             var renamed = next("sendAudio");
-            assertTrue(renamed.contains("filename=\"Новое имя.mp3\"") && !renamed.contains("performer") && !renamed.contains("TPE1") && renamed.contains("TIT2")
+            assertTrue(renamed.contains("filename=\"Новое имя.mp3\"") && renamed.contains("name=\"performer\"\r\n\r\nAC/DC\r\n") && renamed.contains("TPE1") && renamed.contains("TIT2")
                     && renamed.contains("name=\"title\"\r\n\r\nНовое имя\r\n"));
-            assertTrue(next("deleteMessage").contains("\"message_id\":88"));
-            assertTrue(next("deleteMessage").contains("\"message_id\":99"));
+            for (int id : new int[]{90, 98, 91, 99})
+                assertTrue(next("deleteMessage").contains("\"message_id\":" + id));
             String deletion = next("deleteMessage");
             assertTrue(deletion.contains("\"message_id\":102") && deletion.contains("\"chat_id\":43"));
             bot.callback(renameClick(42, 101));
             next("answerCallbackQuery");
+            next("sendMessage");
+            bot.handle(message(42, "private", "Другой автор"));
             next("sendMessage");
             failAudio = true;
             bot.handle(message(42, "private", "Failed"));

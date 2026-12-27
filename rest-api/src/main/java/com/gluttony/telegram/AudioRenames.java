@@ -8,7 +8,7 @@ import static com.gluttony.core.Messages.text;
 
 final class AudioRenames {
     private record Message(long chat, long id) {}
-    private record Pending(Message original, UUID job, long prompt, long started) {}
+    private record Pending(Message original, UUID job, long artistPrompt, long started, String artist, long artistReply, long titlePrompt) {}
     private final LinkedHashMap<Message, UUID> sent = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Pending> waiting = new LinkedHashMap<>();
     private final Set<Message> sending = ConcurrentHashMap.newKeySet();
@@ -39,8 +39,8 @@ final class AudioRenames {
             return;
         }
         api.answer(callback, null);
-        long prompt = api.text(chat, text("rename.prompt"));
-        waiting.put(chat, new Pending(key, job, prompt, System.nanoTime()));
+        long prompt = api.text(chat, text("rename.artist"));
+        waiting.put(chat, new Pending(key, job, prompt, System.nanoTime(), null, 0, 0));
         if (waiting.size() > 512) waiting.pollFirstEntry();
     }
 
@@ -68,6 +68,16 @@ final class AudioRenames {
         if (System.nanoTime() - pending.started() > TimeUnit.MINUTES.toNanos(5) || expired(pending.job())) {
             waiting.remove(chat);
             api.text(chat, text("rename.expired"));
+            return true;
+        }
+        if (pending.artist() == null) {
+            if (input.isBlank() || input.codePointCount(0, input.length()) > 256 || input.matches("(?s).*\\p{Cc}.*")) {
+                api.text(chat, text("rename.invalidArtist"));
+                return true;
+            }
+            long prompt = api.text(chat, text("rename.title"));
+            waiting.put(chat, new Pending(pending.original(), pending.job(), pending.artistPrompt(),
+                    System.nanoTime(), input, reply, prompt));
             return true;
         }
         String name = input.replaceFirst("(?i)[.]mp3$", "").strip();
@@ -104,11 +114,11 @@ final class AudioRenames {
         boolean[] delivered = {false};
         try {
             jobs.withFile(pending.job(), path -> {
-                long message = api.renamed(chat, path, name);
+                long message = api.renamed(chat, path, new com.gluttony.processing.AudioTags(name, pending.artist()));
                 remember(chat, message, pending.job());
                 delivered[0] = true;
             });
-            for (long id : new long[]{pending.prompt(), reply}) {
+            for (long id : new long[]{pending.artistPrompt(), pending.artistReply(), pending.titlePrompt(), reply}) {
                 try {
                     api.delete(chat, id);
                 } catch (IOException ignored) {
