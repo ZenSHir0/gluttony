@@ -402,6 +402,47 @@ class TelegramBotTest {
         }
     }
 
+    @Test
+    void inlineDebouncesAndReplacesOnlySelectedOwnCard() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            calls.incrementAndGet();
+            assertEquals("scsearch5:piano", args.getLast());
+            Files.writeString(dir.resolve("track.txt"), """
+                    {"id":"1","webpage_url":"https://soundcloud.com/one/test","title":"One","uploader":"Alice","license":"cc-zero","thumbnails":[{"id":"large","url":"https://i1.sndcdn.com/artworks-large.jpg"}]}
+                    {"id":"2","webpage_url":"https://soundcloud.com/two/test","title":"Two","license":"NA"}
+                    """);
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true, runner)) {
+            for (String q : List.of("pi","pian","piano")) bot.dispatch(json.readTree("""
+                    {"inline_query":{"id":"%s","from":{"id":42},"query":"%s","offset":""}}
+                    """.formatted(q,q)));
+            String sent = next("answerInlineQuery");
+            var rows = json.readTree(sent.substring(sent.indexOf('{'))).path("results");
+            assertEquals(1, calls.get());
+            assertEquals(2, rows.size());
+            assertTrue(rows.get(0).has("reply_markup"));
+            assertEquals("https://i1.sndcdn.com/artworks-large.jpg", rows.get(0).path("thumbnail_url").asString());
+            String chosen = """
+                    {"chosen_inline_result":{"from":{"id":%d},"inline_message_id":"%s","result_id":"%s"}}
+                    """;
+            bot.dispatch(json.readTree(chosen.formatted(43,"wrong",rows.get(0).path("id").asString())));
+            bot.dispatch(json.readTree(chosen.formatted(42,"wrong",rows.get(1).path("id").asString())));
+            bot.dispatch(json.readTree(chosen.formatted(42,"target",rows.get(0).path("id").asString())));
+            String edited = next("editMessageMedia");
+            assertTrue(edited.contains("target") && edited.contains("https://ruccola.site/d/"));
+            assertNull(requests.poll(200, TimeUnit.MILLISECONDS));
+            bot.handle(message(42, "private", "https://soundcloud.com/one/test"));
+            next("sendMessage");
+            next("sendAudio");
+            bot.dispatch(json.readTree("""
+                    {"inline_query":{"id":"again","from":{"id":42},"query":"piano"}}
+                    """));
+            String cached = next("answerInlineQuery");
+            assertTrue(cached.contains("audio_file_id") && cached.contains("cached-audio"));
+        }
+    }
+
     private String next(String method) throws Exception {
         String request = requests.poll(8, TimeUnit.SECONDS);
         assertNotNull(request, method);

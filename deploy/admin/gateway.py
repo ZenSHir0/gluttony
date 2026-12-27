@@ -108,6 +108,17 @@ class Admin:
         return {"text": label, "callback_data": "adm:" + data}
 
     def handle(self, update):
+        inline = update.get("inline_query") or update.get("chosen_inline_result")
+        if inline:
+            sender = inline.get("from", {})
+            uid = sender.get("id")
+            if not uid or sender.get("is_bot"):
+                return
+            if uid != self.owner and (os.getenv("GLUTTONY_TELEGRAM_OPEN", "true").lower() == "false"
+                    or self.conn.execute("SELECT 1 FROM users WHERE id=? AND banned", (uid,)).fetchone()):
+                return
+            self.bridge.send(update)
+            return
         cb = update.get("callback_query", {})
         msg = cb.get("message", {}) if cb else update.get("message", {})
         sender = (cb or msg).get("from", {})
@@ -252,7 +263,8 @@ def main():
     offset = 0
     while True:
         try:
-            updates = call("getUpdates", offset=offset, timeout=25, limit=30, allowed_updates=["message","callback_query"])
+            updates = call("getUpdates", offset=offset, timeout=25, limit=30,
+                           allowed_updates=["message","callback_query","inline_query","chosen_inline_result"])
             for update in updates:
                 offset = update["update_id"] + 1
                 admin.handle(update)

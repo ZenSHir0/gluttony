@@ -17,7 +17,9 @@ import java.util.concurrent.*;
 import static com.gluttony.core.Messages.text;
 
 final class SoundCloudSearch {
-    private record Track(URI url, String title, boolean downloadable) {}
+    record Track(URI url, String title, String artist, String thumbnail, boolean downloadable) {
+        String label() { return artist.isEmpty() ? title : artist + " — " + title; }
+    }
     private record Choice(long chat, URI url, long created) {}
     private final Map<String, Choice> choices = new LinkedHashMap<>();
     private final Set<Long> pending = new HashSet<>();
@@ -71,12 +73,12 @@ final class SoundCloudSearch {
         }
     }
 
-    private List<Track> find(String query) throws IOException, InterruptedException {
+    List<Track> find(String query) throws IOException, InterruptedException {
         try (var storage = new TempStorage()) {
             var dir = storage.create(UUID.randomUUID());
             runner.run(dir, List.of("--yes-playlist", "--playlist-end", "5", "--flat-playlist",
                     "--simulate", "--skip-download", "--encoding", "utf-8", "--print",
-                    "%(.{id,webpage_url,title,uploader,license})j", "--", "scsearch5:" + query),
+                    "%(.{id,webpage_url,title,uploader,license,thumbnails})j", "--", "scsearch5:" + query),
                     ExtractionException.Reason.LOOKUP_FAILED);
             var file = dir.resolve("track.txt");
             if (Files.size(file) > 65536) throw new IOException("Oversized search response");
@@ -92,7 +94,16 @@ final class SoundCloudSearch {
                 String name = item.path("title").asString("").strip();
                 if (name.isEmpty()) continue;
                 String artist = item.path("uploader").asString("").strip();
-                if (!artist.isEmpty()) name = artist + " — " + name;
+                artist = artist.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
+                if (artist.codePointCount(0, artist.length()) > 48) artist = artist.substring(0, artist.offsetByCodePoints(0, 48));
+                String image = "";
+                for (var cover : item.path("thumbnails")) {
+                    if ("large".equals(cover.path("id").asString(""))) {
+                        image = cover.path("url").asString("");
+                        break;
+                    }
+                }
+                if (!image.matches("https://i[0-9]+[.]sndcdn[.]com/[A-Za-z0-9_.-]+")) image = "";
                 name = name.replaceAll("(?U)[\\s\\p{Cc}]+", " ");
                 if (name.codePointCount(0, name.length()) > 55) name = name.substring(0, name.offsetByCodePoints(0, 54)) + "…";
                 boolean allowed = false;
@@ -105,7 +116,7 @@ final class SoundCloudSearch {
                         // Only offer the original page.
                     }
                 }
-                tracks.add(new Track(url, name, allowed));
+                tracks.add(new Track(url, name, artist, image, allowed));
                 if (tracks.size() == 5) break;
             }
             return tracks;
@@ -115,13 +126,15 @@ final class SoundCloudSearch {
     private synchronized List<List<Map<String, String>>> buttons(long chat, List<Track> tracks) {
         var rows = new ArrayList<List<Map<String, String>>>();
         for (var track : tracks) {
+            String label = track.label();
+            if (label.codePointCount(0, label.length()) > 55) label = label.substring(0, label.offsetByCodePoints(0, 54)) + "…";
             if (track.downloadable) {
                 String key = "sc:" + UUID.randomUUID();
                 if (choices.size() >= 1024) choices.remove(choices.keySet().iterator().next());
                 choices.put(key, new Choice(chat, track.url, System.nanoTime()));
-                rows.add(List.of(Map.of("text", text("sc.download") + " " + track.title, "callback_data", key)));
+                rows.add(List.of(Map.of("text", text("sc.download") + " " + label, "callback_data", key)));
             } else {
-                rows.add(List.of(Map.of("text", text("sc.open") + " " + track.title, "url", track.url.toString())));
+                rows.add(List.of(Map.of("text", text("sc.open") + " " + label, "url", track.url.toString())));
             }
         }
         return rows;

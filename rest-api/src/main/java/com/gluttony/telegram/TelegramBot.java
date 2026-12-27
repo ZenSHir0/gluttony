@@ -40,6 +40,7 @@ public final class TelegramBot implements AutoCloseable {
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore slots = new Semaphore(4);
     private final SoundCloudSearch search;
+    private final InlineSearch inline;
 
     @Autowired
     public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
@@ -68,6 +69,7 @@ public final class TelegramBot implements AutoCloseable {
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open,
                 com.gluttony.media.YtDlpRunner runner) {
         this.search = new SoundCloudSearch(runner, jobs, api);
+        this.inline = new InlineSearch(search, jobs, api, downloads, shared, threads);
         this.open = open;
         this.renames = new AudioRenames(jobs, api);
         this.jobs = jobs;
@@ -108,9 +110,16 @@ public final class TelegramBot implements AutoCloseable {
         }
     }
 
-    private void dispatch(JsonNode update) {
+    void dispatch(JsonNode update) {
         try {
-            if (update.has("callback_query")) callback(update.path("callback_query"));
+            if (update.has("inline_query") || update.has("chosen_inline_result")) {
+                boolean query = update.has("inline_query");
+                var event = update.path(query ? "inline_query" : "chosen_inline_result");
+                long user = event.path("from").path("id").asLong(0);
+                if (user <= 0 || (!open && user != owner) || event.path("from").path("is_bot").asBoolean(false)) return;
+                if (query) inline.query(user, event);
+                else inline.chosen(user, event);
+            } else if (update.has("callback_query")) callback(update.path("callback_query"));
             else handle(update.path("message"));
         } catch (IOException | RuntimeException failedReply) {
             LOG.log(System.Logger.Level.DEBUG, "Telegram reply failed");
@@ -309,6 +318,7 @@ public final class TelegramBot implements AutoCloseable {
                                 if (cards.size() > 1 || !cards.isEmpty() && cards.getFirst().length() > 1024)
                                     api.postCards(chat, cards);
                                 renames.remember(chat, api.resend(chat, work.cached), job);
+                                inline.remember(chat, url, work.cached);
                                 return;
                             }
                             uploads.acquire();
@@ -334,8 +344,10 @@ public final class TelegramBot implements AutoCloseable {
                                     } else {
                                         try {
                                             work.cached = api.upload(chat, path, status.format(), caption);
-                                            if (status.format() == Format.MP3 && !work.cached.isEmpty())
+                                            if (status.format() == Format.MP3 && !work.cached.isEmpty()) {
                                                 renames.remember(chat, work.cached.getFirst().messageId(), job);
+                                                inline.remember(chat, url, work.cached);
+                                            }
                                         } catch (IOException e) {
                                             if (!downloads.enabled() || threads.isShutdown()) throw e;
                                             if (caption != null) api.postCards(chat, cards);

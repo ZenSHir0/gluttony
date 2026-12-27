@@ -31,7 +31,8 @@ final class TelegramApi implements AutoCloseable {
     }
 
     JsonNode updates(long offset) throws IOException {
-        return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25, "allowed_updates", new String[]{"message", "callback_query"}));
+        return request("getUpdates", Map.of("offset", offset, "limit", 20, "timeout", 25,
+                "allowed_updates", new String[]{"message", "callback_query", "inline_query", "chosen_inline_result"}));
     }
 
     void menu(long chat, long message, String page, String name) throws IOException {
@@ -40,6 +41,16 @@ final class TelegramApi implements AutoCloseable {
 
     void tracks(long chat, String text, List<List<Map<String, String>>> rows) throws IOException {
         request("sendMessage", Map.of("chat_id", chat, "text", text, "reply_markup", Map.of("inline_keyboard", rows)));
+    }
+
+    void inlineResults(String id, List<Map<String,Object>> results) throws IOException {
+        request("answerInlineQuery", Map.of("inline_query_id", id, "results", results,
+                "cache_time", results.isEmpty() ? 1 : 15, "is_personal", true, "next_offset", ""));
+    }
+
+    void inlineAudio(String message, String url, SoundCloudSearch.Track track) throws IOException {
+        request("editMessageMedia", Map.of("inline_message_id", message, "media",
+                Map.of("type", "audio", "media", url, "title", track.title(), "performer", track.artist())));
     }
 
     void answer(String callback, String notice) throws IOException {
