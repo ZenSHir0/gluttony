@@ -156,9 +156,16 @@ class TelegramBotTest {
             return new java.io.ByteArrayInputStream(new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0});
         }, Format.ZIP);
         var audio = new Extractor() {
-            public boolean supports(URI url) { return "audio.test".equals(url.getHost()) || "soundcloud.com".equals(url.getHost()); }
+            public boolean supports(URI url) { return "audio.test".equals(url.getHost()) || "soundcloud.com".equals(url.getHost())
+                    || "music.youtube.com".equals(url.getHost()) && "/watch".equals(url.getPath()); }
             public Format defaultFormat() { return Format.MP3; }
             public Path extract(URI url, Path dir, Format format) throws IOException {
+                if ("music.youtube.com".equals(url.getHost())) {
+                    if ("v=blocked0000".equals(url.getQuery())) throw new com.gluttony.core.ExtractionException(
+                            com.gluttony.core.ExtractionException.Reason.TRACK_NOT_ALLOWED);
+                    Files.writeString(dir.resolve("title.txt"), url.getQuery());
+                    return Files.write(dir.resolve("sample.wav"), tone);
+                }
                 Files.writeString(dir.resolve("title.txt"), "Old");
                 Files.writeString(dir.resolve("artist.txt"), "Artist");
                 return Files.write(dir.resolve("sample.wav"), tone);
@@ -551,6 +558,62 @@ class TelegramBotTest {
             client.registerCommands(false, 0, true);
             String setup = next("setMyCommands");
             assertTrue(setup.contains("\"id\"") && !setup.contains("mp3"));
+        }
+    }
+
+    @Test
+    void musicPlaylistSendsInOrderAndSkipsFailures() throws Exception {
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            assertEquals("https://music.youtube.com/playlist?list=PLdemo", args.getLast());
+            assertTrue(args.contains("--yes-playlist") && args.contains("--flat-playlist"));
+            Files.writeString(dir.resolve("track.txt"), "aaaaaaaaaaa\nblocked0000\nNA\nbbbbbbbbbbb\n");
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true, runner)) {
+            bot.handle(message(42, "private", "/mp3 https://music.youtube.com/playlist?si=xyz&list=PLdemo"));
+            assertTrue(next("sendMessage").contains("/cancel"));
+            assertTrue(next("sendAudio").contains("aaaaaaaaaaa"));
+            assertTrue(next("sendAudio").contains("bbbbbbbbbbb"));
+            assertTrue(next("sendMessage").contains("Пропущено — 2"));
+            bot.handle(message(42, "private", "/mp3 https://music.youtube.com/watch?v=ccccccccccc&list=PLdemo"));
+            assertFalse(next("sendMessage").contains("/cancel"));
+            assertTrue(next("sendAudio").contains("ccccccccccc"));
+        }
+    }
+
+    @Test
+    void musicPlaylistCancelDuringLookup() throws Exception {
+        var resume = new CountDownLatch(1);
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            resume.await(5, TimeUnit.SECONDS);
+            Files.writeString(dir.resolve("track.txt"), "aaaaaaaaaaa\n");
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true, runner)) {
+            bot.handle(message(42, "private", "/mp3 https://music.youtube.com/playlist?list=PLdemo"));
+            next("sendMessage");
+            bot.handle(message(42, "private", "/cancel"));
+            next("sendMessage");
+            resume.countDown();
+            assertTrue(next("sendMessage").contains("Остановил плейлист"));
+        }
+    }
+
+    @Test
+    void musicPlaylistPaginatesAndRejectsOtherHosts() throws Exception {
+        assertNull(MusicPlaylists.playlistId(URI.create("https://music.youtube.com.evil.test/playlist?list=PLdemo")));
+        assertNull(MusicPlaylists.playlistId(URI.create("https://music.youtube.com/playlist?list=one&list=two")));
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            int first = Integer.parseInt(args.get(args.indexOf("--playlist-start") + 1));
+            var data = new StringBuilder();
+            for (int i = first; i <= 101; i++) data.append(String.format(java.util.Locale.ROOT, "%011d%n", i));
+            Files.writeString(dir.resolve("track.txt"), data);
+        };
+        try (var client = api(); var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var playlist = new MusicPlaylists(jobs, client, runner);
+            var ids = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            playlist.start(42, "PLdemo", pool, (chat, track) -> ids.add(track.getQuery()));
+            next("sendMessage");
+            assertTrue(next("sendMessage").contains("101"));
+            assertEquals(101, new java.util.HashSet<>(ids).size());
         }
     }
 

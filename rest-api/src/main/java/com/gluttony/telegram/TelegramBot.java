@@ -42,6 +42,7 @@ public final class TelegramBot implements AutoCloseable {
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore slots = new Semaphore(4);
     private final SoundCloudSearch search;
+    private final MusicPlaylists playlists;
     private final InlineSearch inline;
 
     @Autowired
@@ -71,6 +72,7 @@ public final class TelegramBot implements AutoCloseable {
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open,
                 com.gluttony.media.YtDlpRunner runner) {
         this.search = new SoundCloudSearch(runner, jobs, api);
+        this.playlists = new MusicPlaylists(jobs, api, runner);
         this.inline = new InlineSearch(search, jobs, api, downloads, shared, threads);
         this.open = open;
         this.renames = new AudioRenames(jobs, api);
@@ -213,6 +215,7 @@ public final class TelegramBot implements AutoCloseable {
         for (String candidate : links.values()) {
             try {
                 URI url = URI.create(candidate);
+                if (format == Format.MP3 && MusicPlaylists.playlistId(url) != null) return url;
                 if (jobs.supports(url, format)) return url;
             } catch (IllegalArgumentException ignored) {
                 // A malformed URL must not hide a later supported one.
@@ -249,6 +252,14 @@ public final class TelegramBot implements AutoCloseable {
         URI url = command.equals("/zip") || command.equals("/json") ? null : firstLink(message, raw, format);
         if (url != null) renames.cancelPending(id);
         if (url == null && renames.consume(id, message.path("message_id").asLong(0), text, uploads, threads)) return;
+        if (text.equals("/cancel") && playlists.cancel(id)) {
+            api.text(id, text("playlist.stopping"));
+            return;
+        }
+        if (format == Format.MP3 && url != null && MusicPlaylists.playlistId(url) != null) {
+            playlists.start(id, MusicPlaylists.playlistId(url), threads, this::playlistTrack);
+            return;
+        }
         if (text.equals("/mp3") || text.equals("/mp4") || text.equals("/cancel")) {
             api.text(id, text("command." + text.substring(1) + (text.equals("/cancel") ? ".idle" : ".usage")));
             return;
@@ -278,7 +289,7 @@ public final class TelegramBot implements AutoCloseable {
             if (url == null) throw new IllegalArgumentException("No supported link");
             var work = open ? shared.join(jobs, url, format, id) : new SharedRequests.Work(jobs.submit(url, format).id());
             try {
-                threads.submit(() -> deliver(work, id, url));
+                threads.submit(() -> deliver(work, id, url, false));
                 scheduled = true;
             } finally {
                 if (!scheduled && open) shared.leave(work, id);
@@ -296,7 +307,20 @@ public final class TelegramBot implements AutoCloseable {
         }
     }
 
-    private void deliver(SharedRequests.Work work, long chat, URI url) {
+    private boolean playlistTrack(long chat, URI url) {
+        if (!open && !slots.tryAcquire()) throw new RejectedExecutionException();
+        SharedRequests.Work work;
+        try {
+            work = open ? shared.join(jobs, url, Format.MP3, chat)
+                    : new SharedRequests.Work(jobs.submit(url, Format.MP3).id());
+        } catch (RuntimeException e) {
+            if (!open) slots.release();
+            throw e;
+        }
+        return deliver(work, chat, url, true);
+    }
+
+    private boolean deliver(SharedRequests.Work work, long chat, URI url, boolean playlist) {
         boolean youtube = url.getHost().matches("(?i)(?:(?:www|m|music)[.])?youtube[.]com|youtu[.]be");
         UUID job = work.job;
         long started = System.nanoTime();
@@ -304,7 +328,7 @@ public final class TelegramBot implements AutoCloseable {
         long notice = 0;
         try {
             try {
-                notice = api.text(chat, text("accepted"));
+                if (!playlist) notice = api.text(chat, text("accepted"));
             } catch (IOException | RuntimeException ignored) {
                 // A failed progress notice should not cancel delivery.
             }
@@ -313,8 +337,10 @@ public final class TelegramBot implements AutoCloseable {
                 switch (status.state()) {
                     case QUEUED, RUNNING -> Thread.sleep(250);
                     case FAILED -> {
+                        if (playlist && "BUSY".equals(status.error())) throw new RejectedExecutionException();
+                        if (playlist) return false;
                         api.text(chat, text("BUSY".equals(status.error()) ? "busy" : "error." + status.error()));
-                        return;
+                        return false;
                     }
                     case READY -> {
                         long ready = System.nanoTime();
@@ -327,14 +353,14 @@ public final class TelegramBot implements AutoCloseable {
                             if (work.linkSize > 0) {
                                 api.postCards(chat, cards);
                                 sendLink(chat, job, work.linkSize);
-                                return;
+                                return downloads.enabled();
                             }
                             if (!work.cached.isEmpty()) {
                                 if (cards.size() > 1 || !cards.isEmpty() && cards.getFirst().length() > 1024)
                                     api.postCards(chat, cards);
                                 renames.remember(chat, api.resend(chat, work.cached), job);
                                 inline.remember(chat, url, work.cached);
-                                return;
+                                return true;
                             }
                             uploads.acquire();
                             try {
@@ -355,6 +381,7 @@ public final class TelegramBot implements AutoCloseable {
                                         work.linkSize = Files.size(path);
                                         sendLink(chat, job, work.linkSize);
                                     } else if (status.format() == Format.MP3 && Files.size(path) > 50_000_000L) {
+                                        if (playlist && !downloads.enabled()) throw new IOException("Too large");
                                         sendLink(chat, job, Files.size(path));
                                     } else {
                                         try {
@@ -377,7 +404,7 @@ public final class TelegramBot implements AutoCloseable {
                         } finally {
                             work.delivery.unlock();
                         }
-                        return;
+                        return true;
                     }
                 }
             }
@@ -385,7 +412,7 @@ public final class TelegramBot implements AutoCloseable {
             Thread.currentThread().interrupt();
         } catch (IOException | NoSuchElementException e) {
             LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + job);
-            if (!threads.isShutdown()) {
+            if (!playlist && !threads.isShutdown()) {
                 try {
                     api.text(chat, text("delivery"));
                 } catch (IOException ignored) {
@@ -403,6 +430,7 @@ public final class TelegramBot implements AutoCloseable {
                 LOG.log(System.Logger.Level.DEBUG, "Could not remove progress notice");
             }
         }
+        return false;
     }
 
     private void sendParents(long chat, SharedRequests.Work work, com.gluttony.core.Extractor.Post post)
