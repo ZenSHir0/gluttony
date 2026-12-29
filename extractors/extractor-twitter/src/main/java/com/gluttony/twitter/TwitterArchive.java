@@ -87,6 +87,18 @@ public record TwitterArchive(Transport transport) {
         return new Attachment(uri, photo, animation);
     }
 
+    com.gluttony.media.CdnSource.Media resolveMedia(String id, boolean videoOnly) throws IOException {
+        JsonNode tweet = lookup(id);
+        var items = attachments(tweet, true);
+        if (videoOnly) items = items.stream().filter(a -> !a.photo()).limit(1).toList();
+        String parent = tweet.path("replying_to_status").asString("");
+        var post = new Post(id, tweet.path("author").path("name").asString("").strip(),
+                tweet.path("author").path("screen_name").asString(""),
+                videoOnly ? "" : tweet.path("text").asString("").strip());
+        return new com.gluttony.media.CdnSource.Media(items, post,
+                !videoOnly && !parent.isBlank() && !parent.equals("0"));
+    }
+
     public Path download(String id, Path dir) throws IOException, InterruptedException {
         return new MediaFiles(transport).download(attachments(lookup(id), false), dir, false);
     }

@@ -4,6 +4,7 @@ import com.gluttony.core.ExtractionException;
 import com.gluttony.core.Format;
 import com.gluttony.license.MediaLicense;
 import com.gluttony.media.MediaExtractor;
+import com.gluttony.media.CdnSource;
 import com.gluttony.media.MediaFiles;
 import com.gluttony.media.MediaFiles.Attachment;
 import com.gluttony.media.YtDlpRunner;
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
 
 import static com.gluttony.core.ExtractionException.Reason.*;
 
-public final class InstagramExtractor extends MediaExtractor {
+public final class InstagramExtractor extends MediaExtractor implements CdnSource {
     public interface Transport extends MediaFiles.Transport {}
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -52,12 +53,29 @@ public final class InstagramExtractor extends MediaExtractor {
 
     @Override
     public Path extract(URI url, Path dir, Format format) throws IOException, InterruptedException {
-        if (!supports(url) || !accepts(format)) throw new IllegalArgumentException("Invalid Instagram request");
+        Media media;
+        try {
+            media = resolveMedia(url, format);
+        } catch (ExtractionException failure) {
+            if (output != Format.MP4 || failure.reason() != LOOKUP_FAILED) throw failure;
+            return super.extract(page(url), dir, format);
+        }
+        return new MediaFiles(transport).download(media.files(), dir, output == Format.MP4);
+    }
+
+    private URI page(URI url) {
+        var match = PATH.matcher(url.getRawPath());
+        if (!match.matches()) throw new IllegalArgumentException("Invalid path");
+        return URI.create("https://www.instagram.com/" + (output == Format.MP4 ? "reel/" : "p/") + match.group(2) + "/");
+    }
+
+    public Media resolveMedia(URI url, Format format) throws IOException {
+        if (!supports(url) || format != null && !accepts(format)) throw new IllegalArgumentException("Invalid Instagram request");
         var match = PATH.matcher(url.getRawPath());
         if (!match.matches()) throw new IllegalArgumentException("Invalid path");
         String code = match.group(2);
         boolean reel = output == Format.MP4;
-        URI page = URI.create("https://www.instagram.com/" + (reel ? "reel/" : "p/") + code + "/");
+        URI page = page(url);
         JsonNode post = null;
         List<Attachment> items = null;
         StringBuilder diagnostic = new StringBuilder("stage=instagram");
@@ -80,8 +98,7 @@ public final class InstagramExtractor extends MediaExtractor {
             }
         }
         if (items == null) {
-            if (reel) return super.extract(page, dir, format);
-            if (incomplete != null) throw incomplete;
+            if (!reel && incomplete != null) throw incomplete;
             throw new ExtractionException(LOOKUP_FAILED, null, diagnostic.toString());
         }
         if (items.stream().anyMatch(a -> !a.photo())) {
@@ -89,7 +106,7 @@ public final class InstagramExtractor extends MediaExtractor {
                     post.path("edge_media_to_caption").path("edges").path(0).path("node").path("text").asString(""));
             MediaLicense.requireForVideo(caption);
         }
-        return new MediaFiles(transport).download(items, dir, reel);
+        return new Media(items);
     }
 
     private JsonNode lookup(URI page, String code) throws IOException {

@@ -276,10 +276,19 @@ public final class TelegramBot implements AutoCloseable {
             api.menu(id, 0, text.equals("/help") ? "help" : "home", message.path("from").path("first_name").asString(""));
             return;
         }
-        schedule(id, url, format);
+        boolean direct = command.equalsIgnoreCase("/direct");
+        if (direct && (url == null || !(jobs.extractorFor(url) instanceof com.gluttony.media.CdnSource))) {
+            api.text(id, text("direct.usage"));
+            return;
+        }
+        schedule(id, url, format, direct);
     }
 
     private void schedule(long id, URI url, Format format) throws IOException {
+        schedule(id, url, format, false);
+    }
+
+    private void schedule(long id, URI url, Format format, boolean direct) throws IOException {
         if (!open && !slots.tryAcquire()) {
             api.text(id, text("busy"));
             return;
@@ -287,7 +296,7 @@ public final class TelegramBot implements AutoCloseable {
         boolean scheduled = false;
         try {
             if (url == null) throw new IllegalArgumentException("No supported link");
-            var work = open ? shared.join(jobs, url, format, id) : new SharedRequests.Work(jobs.submit(url, format).id());
+            var work = open ? shared.join(jobs, url, format, id, direct) : SharedRequests.Work.start(jobs, url, format, direct);
             try {
                 threads.submit(() -> deliver(work, id, url, false));
                 scheduled = true;
@@ -320,11 +329,58 @@ public final class TelegramBot implements AutoCloseable {
         return deliver(work, chat, url, true);
     }
 
+    // Hold the delivery lock only for one Telegram request or for starting a shared local fallback.
+    private boolean tryRemote(SharedRequests.Work work, long chat, URI url) throws IOException, InterruptedException {
+        com.gluttony.media.CdnSource.Media media = null;
+        try {
+            media = work.remote.get();
+        } catch (ExecutionException unavailable) {
+            LOG.log(System.Logger.Level.INFO, "cdn lookup failed: " + unavailable.getCause().getClass().getSimpleName());
+        }
+        if (work.direct) {
+            if (media == null || media.files().isEmpty()
+                    || media.files().stream().anyMatch(a -> a.url().toASCIIString().length() > 3950)) {
+                api.text(chat, text("direct.missing"));
+            } else {
+                api.directLinks(chat, media.files());
+            }
+            return true;
+        }
+        work.delivery.lockInterruptibly();
+        try {
+            if (work.job != null) return false;
+            if (!work.cached.isEmpty()) {
+                api.resend(chat, work.cached);
+                return true;
+            }
+            if (media != null && !media.thread() && !media.files().isEmpty() && media.files().size() <= 10
+                    && (media.files().size() == 1 || media.files().stream().noneMatch(a -> a.animation()))) {
+                var cards = TwitterCard.render(media.post());
+                if (cards.isEmpty() || cards.size() == 1 && cards.getFirst().length() <= 1024) {
+                    uploads.acquire();
+                    try {
+                        var sent = api.remote(chat, media.files(), cards.isEmpty() ? null : cards.getFirst());
+                        if (!sent.files().isEmpty()) work.cached = java.util.List.of(sent);
+                        LOG.log(System.Logger.Level.INFO, "cdn delivery=telegram count=" + media.files().size());
+                        return true;
+                    } catch (IOException rejected) {
+                        if (threads.isShutdown() || Thread.currentThread().isInterrupted()) throw rejected;
+                        LOG.log(System.Logger.Level.INFO, "cdn delivery=local reason=telegram-fetch-failed");
+                    } finally {
+                        uploads.release();
+                    }
+                }
+            }
+            work.job = jobs.submit(url, work.requested).id();
+            return false;
+        } finally {
+            work.delivery.unlock();
+        }
+    }
+
     private boolean deliver(SharedRequests.Work work, long chat, URI url, boolean playlist) {
         boolean youtube = url.getHost().matches("(?i)(?:(?:www|m|music)[.])?youtube[.]com|youtu[.]be");
-        UUID job = work.job;
         long started = System.nanoTime();
-        LOG.log(System.Logger.Level.INFO, "timing job=" + job + " stage=delivery-start");
         long notice = 0;
         try {
             try {
@@ -332,6 +388,9 @@ public final class TelegramBot implements AutoCloseable {
             } catch (IOException | RuntimeException ignored) {
                 // A failed progress notice should not cancel delivery.
             }
+            if (work.remote != null && tryRemote(work, chat, url)) return true;
+            UUID job = work.job;
+            LOG.log(System.Logger.Level.INFO, "timing job=" + job + " stage=delivery-start");
             while (!threads.isShutdown()) {
                 var status = jobs.status(job);
                 switch (status.state()) {
@@ -410,8 +469,11 @@ public final class TelegramBot implements AutoCloseable {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (RejectedExecutionException busy) {
+            if (playlist) throw busy;
+            try { api.text(chat, text("busy")); } catch (IOException ignored) {}
         } catch (IOException | NoSuchElementException e) {
-            LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + job);
+            LOG.log(System.Logger.Level.WARNING, "Telegram delivery failed for job " + work.job);
             if (!playlist && !threads.isShutdown()) {
                 try {
                     api.text(chat, text("delivery"));
@@ -423,7 +485,7 @@ public final class TelegramBot implements AutoCloseable {
             if (open) shared.leave(work, chat);
             else slots.release();
             try {
-                LOG.log(System.Logger.Level.INFO, "timing job=" + job
+                LOG.log(System.Logger.Level.INFO, "timing job=" + work.job
                         + " totalMs=" + (System.nanoTime() - started) / 1_000_000);
                 api.delete(chat, notice);
             } catch (IOException | RuntimeException ignored) {

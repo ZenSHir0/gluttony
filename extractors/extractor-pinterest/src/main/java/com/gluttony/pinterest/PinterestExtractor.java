@@ -3,6 +3,7 @@ package com.gluttony.pinterest;
 import com.gluttony.core.*;
 import com.gluttony.license.MediaLicense;
 import com.gluttony.media.MediaFiles;
+import com.gluttony.media.CdnSource;
 import com.gluttony.media.MediaFiles.Attachment;
 import com.gluttony.media.OpenGraph;
 import tools.jackson.databind.JsonNode;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
 
 import static com.gluttony.core.ExtractionException.Reason.*;
 
-public record PinterestExtractor(MediaFiles.Transport transport, Redirect redirects) implements Extractor {
+public record PinterestExtractor(MediaFiles.Transport transport, Redirect redirects) implements CdnSource {
     private static final Pattern PIN = Pattern.compile("/pin/(?:[^/]+--)?([0-9]{5,25})(?:/sent)?/?");
     private static final Pattern SCRIPT = Pattern.compile("(?is)<script\\b[^>]*>(.*?)</script>");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -62,6 +63,12 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
     }
 
     public Result fetch(URI url, Path dir, Format format) throws IOException, InterruptedException {
+        var files = resolveMedia(url, format).files();
+        boolean video = files.size() == 1 && !files.getFirst().photo() && format != Format.ZIP;
+        return new Result(new MediaFiles(transport).download(files, dir, video), video ? Format.MP4 : Format.ZIP);
+    }
+
+    public Media resolveMedia(URI url, Format format) throws IOException, InterruptedException {
         if (!supports(url) || format != null && !accepts(format)) throw new IllegalArgumentException();
         List<Attachment> files;
         try {
@@ -92,7 +99,7 @@ public record PinterestExtractor(MediaFiles.Transport transport, Redirect redire
         }
         boolean video = files.size() == 1 && !files.getFirst().photo() && format != Format.ZIP;
         if (format == Format.MP4 && !video) throw new ExtractionException(NO_MEDIA);
-        return new Result(new MediaFiles(transport).download(files, dir, video), video ? Format.MP4 : Format.ZIP);
+        return new Media(files);
     }
 
     private List<Attachment> lookup(String id, boolean requireVideo) throws IOException, InterruptedException {

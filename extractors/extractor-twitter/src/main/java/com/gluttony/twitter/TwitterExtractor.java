@@ -1,6 +1,7 @@
 package com.gluttony.twitter;
 
 import com.gluttony.media.MediaExtractor;
+import com.gluttony.media.CdnSource;
 import com.gluttony.media.YtDlpRunner;
 import com.gluttony.core.Format;
 import com.gluttony.core.ExtractionException;
@@ -13,7 +14,7 @@ import java.time.Duration;
 import java.net.URI;
 import java.util.Locale;
 
-public final class TwitterExtractor extends MediaExtractor {
+public final class TwitterExtractor extends MediaExtractor implements CdnSource {
     private final Posts posts;
     private final TwitterArchive archive;
 
@@ -35,6 +36,11 @@ public final class TwitterExtractor extends MediaExtractor {
     public boolean supports(URI url) {
         return url.getHost().toLowerCase(Locale.ROOT).matches("((www|mobile)[.])?(x|twitter)[.]com")
                 && url.getRawPath().matches("/([A-Za-z0-9_]+|i/web)/status/[0-9]+(/(video|photo)/[0-9]+)?/?");
+    }
+
+    public Media resolveMedia(URI url, Format format) throws IOException {
+        if (!supports(url) || format != null && format != Format.MP4) throw new IllegalArgumentException();
+        return archive.resolveMedia(url.getRawPath().split("/status/")[1].split("/")[0], format == Format.MP4);
     }
 
     @Override

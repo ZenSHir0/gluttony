@@ -32,7 +32,7 @@ final class TelegramApi implements AutoCloseable {
 
     void registerCommands(boolean gateway, long admin, boolean setup) throws IOException {
         var commands = new ArrayList<>(setup ? List.of("id") :
-                List.of("scsearch", "mp3", "mp4", "menu", "help", "start", "cancel", "id"));
+                List.of("scsearch", "mp3", "mp4", "direct", "menu", "help", "start", "cancel", "id"));
         if (gateway && !setup) commands.addAll(List.of("subscribe", "unsubscribe"));
         setCommands(Map.of("type", "all_private_chats"), commands);
         if (gateway && admin > 0) {
@@ -152,6 +152,49 @@ final class TelegramApi implements AutoCloseable {
             files.add(item);
         }
         return new Batch(files, caption, result.path("message_id").asLong(0));
+    }
+
+    void directLinks(long chat, List<com.gluttony.media.MediaFiles.Attachment> files) throws IOException {
+        var message = new StringBuilder(com.gluttony.core.Messages.text("direct.ready"));
+        int index = 0;
+        for (var file : files) {
+            String url = file.url().toASCIIString();
+            String line = "\n\n" + (++index) + ". " + url;
+            if (message.length() + line.length() > 4000) {
+                directText(chat, message.toString());
+                message.setLength(0);
+            }
+            message.append(line);
+        }
+        directText(chat, message.toString());
+    }
+
+    private void directText(long chat, String text) throws IOException {
+        request("sendMessage", Map.of("chat_id", chat, "text", text.strip(),
+                "link_preview_options", Map.of("is_disabled", true)));
+    }
+
+    Batch remote(long chat, List<com.gluttony.media.MediaFiles.Attachment> files, String caption) throws IOException {
+        var media = new ArrayList<Map<String,Object>>();
+        for (var file : files) {
+            var item = new java.util.HashMap<String,Object>();
+            String type = file.photo() ? "photo" : file.animation() ? "animation" : "video";
+            item.put("type", type);
+            item.put("media", file.url().toASCIIString());
+            if (type.equals("video")) item.put("supports_streaming", true);
+            if (media.isEmpty() && caption != null) {
+                item.put("caption", caption);
+                item.put("parse_mode", "HTML");
+            }
+            media.add(item);
+        }
+        if (media.size() > 1)
+            return reusable(request("sendMediaGroup", Map.of("chat_id", chat, "media", media)), caption);
+        var single = media.getFirst();
+        String type = (String) single.remove("type");
+        single.put(type, single.remove("media"));
+        single.put("chat_id", chat);
+        return reusable(request("send" + Character.toUpperCase(type.charAt(0)) + type.substring(1), single), caption);
     }
 
     long resend(long chat, List<Batch> batches) throws IOException {

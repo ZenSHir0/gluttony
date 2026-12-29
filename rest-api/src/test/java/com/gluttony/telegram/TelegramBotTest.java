@@ -32,6 +32,8 @@ class TelegramBotTest {
     private static byte[] tone;
     private volatile boolean audioTest;
     private volatile boolean failAudio;
+    private volatile boolean rejectCdn;
+    private final java.util.concurrent.atomic.AtomicInteger cdnReads = new java.util.concurrent.atomic.AtomicInteger();
     private int audioId = 100;
     private int promptId = 87;
 
@@ -70,7 +72,8 @@ class TelegramBotTest {
                 if (path.endsWith("/sendAudio"))
                     response = ("{\"ok\":true,\"result\":{\"message_id\":" + (++audioId)
                             + ",\"audio\":{\"file_id\":\"cached-audio\"}}}").getBytes();
-                exchange.sendResponseHeaders(failAudio && path.endsWith("/sendAudio") ? 400 : 200, response.length);
+                boolean reject = rejectCdn && body.startsWith("{") && body.contains("https://video.twimg.com/");
+                exchange.sendResponseHeaders(reject || failAudio && path.endsWith("/sendAudio") ? 400 : 200, response.length);
                 exchange.getResponseBody().write(response);
             }
         });
@@ -142,7 +145,7 @@ class TelegramBotTest {
                     {"type":"photo","url":"https://pbs.twimg.com/photo.jpg"}]}}}
                     """.getBytes();
             case "/photo.jpg" -> new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0};
-            case "/tweet_video/demo.mp4" -> clip;
+            case "/tweet_video/demo.mp4" -> { cdnReads.incrementAndGet(); yield clip; }
             default -> throw new IOException("Unexpected path");
         }));
         var twitter = new TwitterExtractor((dir, args, phase) -> fail(), "unused", (url, file) -> fail(), archive);
@@ -153,6 +156,7 @@ class TelegramBotTest {
                         <script>{"shortcode":"BXIpIiDBxIc","display_url":"https://pic.fbcdn.net/nasa.jpg"}</script>
                         """.getBytes());
             }
+            cdnReads.incrementAndGet();
             return new java.io.ByteArrayInputStream(new byte[]{-1,-40,-1,0,0,0,0,0,0,0,0,0});
         }, Format.ZIP);
         var audio = new Extractor() {
@@ -171,7 +175,16 @@ class TelegramBotTest {
                 return Files.write(dir.resolve("sample.wav"), tone);
             }
         };
-        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter, instagram, audio)), new Mp3Encoder(System.getProperty("gluttony.ffmpeg")),
+        var pinterest = new com.gluttony.pinterest.PinterestExtractor(uri -> {
+            if (!"www.pinterest.com".equals(uri.getHost())) {
+                cdnReads.incrementAndGet();
+                return new java.io.ByteArrayInputStream(clip);
+            }
+            return new java.io.ByteArrayInputStream("""
+                    <script>{"entityId":"123456789","description":"CC0","videoUrl":"https://v1.pinimg.com/demo.mp4"}</script>
+                    """.getBytes());
+        }, uri -> fail());
+        jobs = new Jobs(new ExtractorRegistry(List.of(fixture, twitter, instagram, audio, pinterest)), new Mp3Encoder(System.getProperty("gluttony.ffmpeg")),
                 storage, 1, Duration.ofMinutes(5));
     }
 
@@ -227,19 +240,14 @@ class TelegramBotTest {
                     continue;
                 }
                 assertTrue(request.startsWith("/botTEST/sendPhoto "));
-                if (request.contains("image/jpeg")) {
-                    uploads++;
-                    var match = java.util.regex.Pattern.compile("name=\"chat_id\"\\s+([0-9]+)").matcher(request);
-                    assertTrue(match.find());
-                    chats.add(Long.parseLong(match.group(1)));
-                } else {
-                    var fields = json.readTree(request.substring(request.indexOf('{')));
-                    assertEquals("reusable-id", fields.path("photo").asString());
-                    chats.add(fields.path("chat_id").asLong());
-                }
+                var fields = json.readTree(request.substring(request.indexOf('{')));
+                if ("https://pic.fbcdn.net/nasa.jpg".equals(fields.path("photo").asString())) uploads++;
+                else assertEquals("reusable-id", fields.path("photo").asString());
+                chats.add(fields.path("chat_id").asLong());
             }
             assertEquals(1, uploads);
             assertEquals(1, extracted.get());
+            assertEquals(0, cdnReads.get());
             assertEquals(500, chats.size());
             assertEquals(chats, notices);
             for (long id = 1000; id < 1500; id++) assertTrue(chats.contains(id));
@@ -732,7 +740,7 @@ class TelegramBotTest {
                     .put("length", 5).put("url", "https://x.com/test/status/2");
             bot.handle(msg);
             next("sendMessage");
-            assertTrue(next("sendAnimation").contains("ftyp"));
+            assertTrue(next("sendAnimation").contains("https://video.twimg.com/tweet_video/demo.mp4"));
             bot.handle(message(43, "private", "вот: https://x.com/test/status/2!"));
             next("sendMessage");
             assertTrue(next("sendAnimation").contains("cached-gif"));
@@ -787,6 +795,54 @@ class TelegramBotTest {
     }
 
     @Test
+    void cdnDirectDoesNotDownloadAndDoesNotReplaceNormalDelivery() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            String pin = "https://www.pinterest.com/pin/123456789/";
+            bot.handle(message(42, "private", "/direct " + pin));
+            next("sendMessage");
+            String links = next("sendMessage");
+            assertTrue(links.contains("https://v1.pinimg.com/demo.mp4") && links.contains("is_disabled"));
+            bot.handle(message(42, "private", pin));
+            next("sendMessage");
+            assertTrue(next("sendVideo").contains("https://v1.pinimg.com/demo.mp4"));
+            bot.handle(message(42, "private", "/direct https://x.com/test/status/3"));
+            next("sendMessage");
+            assertTrue(next("sendMessage").contains("2. https://pbs.twimg.com/photo.jpg"));
+            assertEquals(0, cdnReads.get());
+        }
+    }
+
+    @Test
+    void cdnDirectRejectsOtherServicesAndDoesNotDownloadInstagram() throws Exception {
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            bot.handle(message(42, "private", "/direct https://youtu.be/big-valid"));
+            assertTrue(next("sendMessage").contains("/direct"));
+            bot.handle(message(42, "private", "/direct https://www.instagram.com/p/BXIpIiDBxIc/"));
+            next("sendMessage");
+            assertTrue(next("sendMessage").contains("https://pic.fbcdn.net/nasa.jpg"));
+            bot.handle(message(42, "private", "/direct https://x.com/test/status/1"));
+            next("sendMessage");
+            assertTrue(next("sendMessage").contains(com.gluttony.core.Messages.text("direct.missing")));
+            assertEquals(1, extracted.get());
+            assertEquals(0, cdnReads.get());
+        }
+    }
+
+    @Test
+    void cdnRejectionFallsBackToPreparedLocalAnimation() throws Exception {
+        rejectCdn = true;
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, ""), true)) {
+            bot.handle(message(42, "private", "https://x.com/test/status/2"));
+            next("sendMessage");
+            assertTrue(next("sendAnimation").contains("https://video.twimg.com/"));
+            String sent = next("sendAnimation");
+            assertTrue(sent.contains("ftyp") && sent.contains("avc1") && sent.contains("Моя GIF"));
+            assertTrue(sent.indexOf("moov") < sent.indexOf("mdat"));
+            assertEquals(1, cdnReads.get());
+        }
+    }
+
+    @Test
     void twitterPostUsesChatTextAndGifUsesAnimation() throws Exception {
         try (var bot = new TelegramBot(jobs, 42, api(), new PublicDownloads(jobs, ""))) {
             bot.handle(message(42, "private", "https://x.com/test/status/1"));
@@ -796,11 +852,10 @@ class TelegramBotTest {
             assertFalse(post.contains("sendDocument"));
             bot.handle(message(42, "private", "Смотри https://example.com/abc и (https://twitter.com/test/status/2), ещё https://x.com/test/status/1"));
             String gif = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
-            assertTrue(gif.contains("sendAnimation") && gif.contains("ftypisom") && gif.contains("Моя GIF"));
-            assertTrue(!gif.contains("supports_streaming") && gif.contains("name=\"animation\"") && gif.contains("avc1"));
-            assertTrue(gif.indexOf("moov") < gif.indexOf("mdat"));
+            assertTrue(gif.contains("sendAnimation") && gif.contains("https://video.twimg.com/") && gif.contains("Моя GIF"));
+            assertTrue(!gif.contains("supports_streaming") && gif.contains("\"animation\""));
             assertFalse(gif.contains("sendDocument"));
-            assertTrue(gif.contains("name=\"caption\"") && gif.contains("https://x.com/i/status/2"));
+            assertTrue(gif.contains("\"caption\"") && gif.contains("https://x.com/i/status/2"));
             bot.handle(message(42, "private", "https://x.com/alice/status/3"));
             String album = requests.poll(5, TimeUnit.SECONDS) + requests.poll(5, TimeUnit.SECONDS);
             assertTrue(album.contains("sendMediaGroup") && album.contains("Alice") && album.contains("@alice"));
