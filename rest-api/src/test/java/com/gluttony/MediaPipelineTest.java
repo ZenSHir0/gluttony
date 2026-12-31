@@ -54,6 +54,9 @@ class MediaPipelineTest {
                 "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:v", "mjpeg",
                 "-disposition:v", "attached_pic", "original.mp3");
         var result = new Mp3Encoder(ffmpeg).encode(temp.resolve("original.mp3"), temp);
+        run("-i", "original.mp3", "-map", "0:a", "-c:a", "copy", "-f", "hash", "before.hash");
+        run("-i", result.toString(), "-map", "0:a", "-c:a", "copy", "-f", "hash", "after.hash");
+        assertEquals(Files.readString(temp.resolve("before.hash")), Files.readString(temp.resolve("after.hash")));
         assertTrue(Files.isRegularFile(temp.resolve("cover.jpg")));
         run("-i", result.toString(), "-map", "0:v:0", "-frames:v", "1", "restored.png");
         assertEquals(320, javax.imageio.ImageIO.read(temp.resolve("restored.png").toFile()).getWidth());

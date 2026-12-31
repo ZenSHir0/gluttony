@@ -45,6 +45,11 @@ public class GluttonyApplication {
     }
 
     @Bean
+    com.gluttony.telegram.SearchWorker searchWorker(BundledTool tool) {
+        return new com.gluttony.telegram.SearchWorker(tool.executable());
+    }
+
+    @Bean
     YtDlpRunner runner(BundledTool tool) {
         return YtDlpRunner.process(tool.executable().toString());
     }

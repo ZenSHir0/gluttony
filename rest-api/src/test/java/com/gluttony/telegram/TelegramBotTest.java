@@ -474,6 +474,27 @@ class TelegramBotTest {
     }
 
     @Test
+    void inlineUsesPersistedFilesAcrossChatsWithoutNetwork(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        try (var index = TrackIndex.open(dir.toString(), "test")) {
+            index.save(java.util.stream.IntStream.rangeClosed(1, 20).mapToObj(i ->
+                    new SoundCloudSearch.Track(URI.create("https://soundcloud.com/demo/" + i),
+                            "Piano " + i, "Alice", true, Integer.toString(i), "cc-zero")).toList());
+            index.remember("1", "ready-from-previous-run");
+        }
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true,
+                (folder, args, reason) -> fail("Should not start a search"), null, dir.toString(), 0)) {
+            for (long user : List.of(42L, 43L)) {
+                bot.dispatch(json.readTree("""
+                    {"inline_query":{"id":"query%d","from":{"id":%d},"query":"pian ali"}}
+                    """.formatted(user, user)));
+                String reply = next("answerInlineQuery");
+                assertTrue(reply.contains("ready-from-previous-run"));
+                assertEquals(20, json.readTree(reply.substring(reply.indexOf('{'))).path("results").size());
+            }
+        }
+    }
+
+    @Test
     void inlineTypingInterruptsObsoleteSearch() throws Exception {
         var started = new CountDownLatch(1);
         var stopped = new CountDownLatch(1);

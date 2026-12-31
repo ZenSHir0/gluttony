@@ -205,6 +205,7 @@ tasks.named<BootRun>("bootRun") {
 dependencies {
     implementation(platform("org.springframework.boot:spring-boot-dependencies:4.1.1"))
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    runtimeOnly("org.xerial:sqlite-jdbc:3.49.1.0")
     implementation(project(":core-api"))
     implementation(project(":license-policy"))
     implementation(project(":job-orchestrator"))

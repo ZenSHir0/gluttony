@@ -30,6 +30,11 @@ final class TelegramApi implements AutoCloseable {
         this.base = base;
     }
 
+    String botId() {
+        var matcher = java.util.regex.Pattern.compile("/bot([0-9]+):").matcher(base.getPath());
+        return matcher.find() ? matcher.group(1) : "test";
+    }
+
     void registerCommands(boolean gateway, long admin, boolean setup) throws IOException {
         var commands = new ArrayList<>(setup ? List.of("id") :
                 List.of("scsearch", "mp3", "mp4", "direct", "menu", "help", "start", "cancel", "id"));
@@ -78,6 +83,11 @@ final class TelegramApi implements AutoCloseable {
     void inlinePage(String id, List<Map<String,Object>> results, String next, boolean complete) throws IOException {
         request("answerInlineQuery", Map.of("inline_query_id", id, "results", results,
                 "cache_time", complete ? 12 : 0, "is_personal", true, "next_offset", next));
+    }
+
+    String archiveAudio(long chat, String link) throws IOException {
+        return request("sendAudio", Map.of("chat_id", chat, "audio", link, "disable_notification", true))
+                .path("audio").path("file_id").asString("");
     }
 
     void answer(String callback, String notice) throws IOException {

@@ -19,7 +19,10 @@ import static com.gluttony.core.Messages.text;
 final class SoundCloudSearch {
     static final int RESULT_LIMIT = 20;
     private final ObjectMapper json = new ObjectMapper();
-    record Track(URI url, String title, String artist, boolean downloadable) {
+    record Track(URI url, String title, String artist, boolean downloadable, String id, String license) {
+        Track(URI url, String title, String artist, boolean downloadable) {
+            this(url, title, artist, downloadable, "", "");
+        }
         String label() { return artist.isEmpty() ? title : artist + " — " + title; }
     }
     private record Choice(long chat, URI url, long created) {}
@@ -29,7 +32,12 @@ final class SoundCloudSearch {
     private final Jobs jobs;
     private final TelegramApi api;
 
-    SoundCloudSearch(YtDlpRunner runner, Jobs jobs, TelegramApi api) {
+    final TrackIndex index;
+    private final SearchWorker worker;
+
+    SoundCloudSearch(YtDlpRunner runner, Jobs jobs, TelegramApi api, SearchWorker worker, TrackIndex index) {
+        this.index = index;
+        this.worker = worker;
         this.runner = runner;
         this.jobs = jobs;
         this.api = api;
@@ -75,18 +83,28 @@ final class SoundCloudSearch {
         }
     }
 
+    void warmUp() {
+        if (worker != null) {
+            try { jobs.search(() -> { worker.warmUp(); return null; }); }
+            catch (RejectedExecutionException ignored) { /* Try again on demand. */ }
+        }
+    }
+
     List<Track> find(String query, boolean audioOnly, java.util.function.Consumer<java.nio.file.Path> output) throws IOException, InterruptedException {
         try (var storage = new TempStorage()) {
             var dir = storage.create(UUID.randomUUID());
             String limit = audioOnly ? "50" : Integer.toString(RESULT_LIMIT);
             output.accept(dir.resolve("track.txt"));
-            runner.run(dir, List.of("--lazy-playlist", "--yes-playlist", "--playlist-end", limit, "--flat-playlist",
+            if (worker == null || !worker.find(dir.resolve("track.txt"), Integer.parseInt(limit), query))
+                runner.run(dir, List.of("--lazy-playlist", "--yes-playlist", "--playlist-end", limit, "--flat-playlist",
                     "--simulate", "--skip-download", "--encoding", "utf-8", "--print",
                     "%(.{id,webpage_url,title,uploader,license})j", "--", "scsearch" + limit + ":" + query),
                     ExtractionException.Reason.LOOKUP_FAILED);
             var file = dir.resolve("track.txt");
             if (Files.size(file) > 65536) throw new IOException("Oversized search response");
-            return parse(Files.readAllLines(file), audioOnly);
+            var rows = parse(Files.readAllLines(file), false);
+            if (index != null) index.save(rows);
+            return audioOnly ? rows.stream().filter(Track::downloadable).toList() : rows;
         }
     }
 
@@ -135,9 +153,36 @@ final class SoundCloudSearch {
             if (audioOnly && !allowed) continue;
             if (!links.add(link.replaceFirst("/$", ""))) continue;
             if (id.matches("[0-9]+") && !ids.add(id)) continue;
-            tracks.add(new Track(url, name, artist, allowed));
+            tracks.add(new Track(url, name, artist, allowed, id, item.path("license").asString("")));
         }
         return tracks;
+    }
+
+    List<Track> local(String term) {
+        if (index == null) return List.of();
+        return index.search(term).stream().filter(t -> {
+            try {
+                MediaLicense.downloadFilter(t.id, t.license);
+                if (!t.id.matches("[0-9]+") || !"soundcloud.com".equals(t.url.getHost())
+                        || !jobs.supports(t.url, Format.MP3)) return false;
+                if (jobs.extractorFor(t.url) instanceof com.gluttony.soundcloud.SoundCloudExtractor sc)
+                    sc.remember(t.url, t.id, t.license);
+                return true;
+            } catch (ExtractionException invalid) { return false; }
+        }).toList();
+    }
+
+    void rememberUpload(URI url, java.nio.file.Path mp3, List<TelegramApi.Batch> batches) {
+        if (index == null || !(jobs.extractorFor(url) instanceof com.gluttony.soundcloud.SoundCloudExtractor)
+                || batches.isEmpty() || batches.getFirst().files().isEmpty()) return;
+        var file = batches.getFirst().files().getFirst();
+        if (!"audio".equals(file.get("type")) || !(file.get("media") instanceof String telegramId)) return;
+        try {
+            var matched = mp3.resolveSibling("matched.txt");
+            String id = Files.exists(matched) ? Files.readString(matched).strip()
+                    : Files.readString(mp3.resolveSibling("track.txt")).strip().split(":", 3)[1];
+            index.remember(id, telegramId);
+        } catch (IOException | IndexOutOfBoundsException ignored) { /* Optional cache. */ }
     }
 
     private synchronized List<List<Map<String, String>>> buttons(long chat, List<Track> tracks) {

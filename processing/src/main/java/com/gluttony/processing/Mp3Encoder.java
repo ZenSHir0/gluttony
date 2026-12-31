@@ -39,13 +39,29 @@ public record Mp3Encoder(String executable) {
     }
 
     public Path encode(Path source, Path workDir) throws IOException, InterruptedException {
-        Path output = workDir.resolve("audio.mp3");
+        Path cover = thumbnail(workDir, source);
+        if (likelyMp3(source)) {
+            try { return write(source, workDir, cover, true); }
+            catch (IOException failed) { Files.deleteIfExists(workDir.resolve("audio-copy.mp3")); }
+        }
+        return write(source, workDir, cover, false);
+    }
+
+    private boolean likelyMp3(Path source) throws IOException {
+        try (var in = Files.newInputStream(source)) {
+            int a = in.read(), b = in.read();
+            return (a == 'I' && b == 'D' && in.read() == '3') || (a == 255 && (b & 230) == 226);
+        }
+    }
+
+    private Path write(Path source, Path workDir, Path cover, boolean copy) throws IOException, InterruptedException {
+        Path output = workDir.resolve(copy ? "audio-copy.mp3" : "audio.mp3");
         var builder = new ProcessBuilder(executable, "-nostdin", "-v", "error", "-n",
                 "-protocol_whitelist", "file", "-i", source.toAbsolutePath().toString());
-        Path cover = thumbnail(workDir, source);
         if (cover != null) builder.command().addAll(java.util.List.of("-protocol_whitelist", "file", "-i",
                 cover.toAbsolutePath().toString()));
-        builder.command().addAll(java.util.List.of("-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3"));
+        builder.command().addAll(java.util.List.of("-map", "0:a:0", "-id3v2_version", "3", "-c:a"));
+        builder.command().addAll(copy ? java.util.List.of("copy") : java.util.List.of("libmp3lame", "-q:a", "2"));
         if (cover != null) builder.command().addAll(java.util.List.of("-map", "1:v:0", "-c:v", "copy",
                 "-disposition:v", "attached_pic", "-metadata:s:v", "title=Album cover",
                 "-metadata:s:v", "comment=Cover (front)"));
@@ -64,8 +80,8 @@ public record Mp3Encoder(String executable) {
                 throw new IOException("MP3 encoding failed");
             }
             System.getLogger(Mp3Encoder.class.getName()).log(System.Logger.Level.INFO,
-                    "MP3 job=" + workDir.getFileName() + " artwork=" + (cover == null ? "missing" : "embedded"));
-            return output;
+                    "MP3 job=" + workDir.getFileName() + " audio=" + (copy ? "copy" : "encode") + " artwork=" + (cover == null ? "missing" : "embedded"));
+            return copy ? Files.move(output, workDir.resolve("audio.mp3")) : output;
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly().waitFor();

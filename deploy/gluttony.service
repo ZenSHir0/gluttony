@@ -7,6 +7,9 @@ After=network-online.target var-lib-gluttonyquota-data.mount
 [Service]
 Type=simple
 DynamicUser=yes
+StateDirectory=gluttony-search
+StateDirectoryMode=0700
+Environment=GLUTTONY_SEARCH_INDEX=/var/lib/gluttony-search
 WorkingDirectory=/opt/gluttony
 BindPaths=/var/lib/gluttonyquota/data/work:/run/gluttonywork
 ReadWritePaths=/run/gluttonywork

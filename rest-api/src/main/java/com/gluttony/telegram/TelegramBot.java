@@ -49,8 +49,10 @@ public final class TelegramBot implements AutoCloseable {
     public TelegramBot(Jobs jobs, @Value("${gluttony.telegram.owner:0}") long owner,
                        @Value("${gluttony.telegram.tokenfile:}") String tokenFile,
                        @Value("${gluttony.telegram.open:true}") boolean open,
-                       PublicDownloads downloads, Mp3Encoder encoder, com.gluttony.media.YtDlpRunner runner) throws IOException {
-        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads, open, runner);
+                       PublicDownloads downloads, Mp3Encoder encoder, com.gluttony.media.YtDlpRunner runner,
+                       SearchWorker worker, @Value("${gluttony.search.index:}") String directory,
+                       @Value("${gluttony.search.cachechat:0}") long cacheChat) throws IOException {
+        this(jobs, owner, connect(tokenFile, encoder.executable()), downloads, open, runner, worker, directory, cacheChat);
     }
 
     private static TelegramApi connect(String file, String ffmpeg) throws IOException {
@@ -71,9 +73,14 @@ public final class TelegramBot implements AutoCloseable {
 
     TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open,
                 com.gluttony.media.YtDlpRunner runner) {
-        this.search = new SoundCloudSearch(runner, jobs, api);
+        this(jobs, owner, api, downloads, open, runner, null, "", 0);
+    }
+
+    TelegramBot(Jobs jobs, long owner, TelegramApi api, PublicDownloads downloads, boolean open,
+                com.gluttony.media.YtDlpRunner runner, SearchWorker worker, String directory, long cacheChat) {
+        this.search = new SoundCloudSearch(runner, jobs, api, worker, TrackIndex.open(directory, api.botId()));
         this.playlists = new MusicPlaylists(jobs, api, runner);
-        this.inline = new InlineSearch(search, jobs, api, downloads, shared, threads);
+        this.inline = new InlineSearch(search, jobs, api, downloads, shared, threads, cacheChat);
         this.open = open;
         this.renames = new AudioRenames(jobs, api);
         this.jobs = jobs;
@@ -85,6 +92,7 @@ public final class TelegramBot implements AutoCloseable {
 
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
+        search.warmUp();
         threads.submit(() -> {
             try {
                 api.registerCommands(!gatewaySocket.isBlank(), adminId, !open && owner <= 0);
@@ -448,6 +456,7 @@ public final class TelegramBot implements AutoCloseable {
                                             if (status.format() == Format.MP3 && !work.cached.isEmpty()) {
                                                 renames.remember(chat, work.cached.getFirst().messageId(), job);
                                                 inline.remember(chat, url, work.cached);
+                                                search.rememberUpload(url, path, work.cached);
                                             }
                                         } catch (IOException e) {
                                             if (!downloads.enabled() || threads.isShutdown()) throw e;
@@ -548,5 +557,6 @@ public final class TelegramBot implements AutoCloseable {
         if (gatewayReader != null) gatewayReader.interrupt();
         api.close();
         threads.close();
+        if (search.index != null) search.index.close();
     }
 }
