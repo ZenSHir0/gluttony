@@ -72,12 +72,12 @@ final class TelegramApi implements AutoCloseable {
             inlineNotice(id, "sc.inline.empty");
             return;
         }
-        inlinePage(id, results, "");
+        inlinePage(id, results, "", true);
     }
 
-    void inlinePage(String id, List<Map<String,Object>> results, String next) throws IOException {
+    void inlinePage(String id, List<Map<String,Object>> results, String next, boolean complete) throws IOException {
         request("answerInlineQuery", Map.of("inline_query_id", id, "results", results,
-                "cache_time", 0, "is_personal", true, "next_offset", next));
+                "cache_time", complete ? 12 : 0, "is_personal", true, "next_offset", next));
     }
 
     void answer(String callback, String notice) throws IOException {

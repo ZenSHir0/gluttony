@@ -54,7 +54,7 @@ final class SoundCloudSearch {
             api.text(chat, text("sc.wait"));
             threads.execute(() -> {
                 try {
-                    var tracks = jobs.lookup(() -> find(term, false, ignored -> {})).get();
+                    var tracks = jobs.search(() -> find(term, false, ignored -> {})).get();
                     if (tracks.isEmpty()) api.text(chat, text("sc.empty"));
                     else api.tracks(chat, text("sc.results"), buttons(chat, TrackRanking.best(term, tracks, RESULT_LIMIT)));
                 } catch (InterruptedException stopped) {
@@ -123,7 +123,10 @@ final class SoundCloudSearch {
             String id = item.path("id").asString("");
             if (id.matches("[0-9]+")) {
                 try {
-                    MediaLicense.downloadFilter(id, item.path("license").asString(""));
+                    String license = item.path("license").asString("");
+                    MediaLicense.downloadFilter(id, license);
+                    if (jobs.extractorFor(url) instanceof com.gluttony.soundcloud.SoundCloudExtractor sc)
+                        sc.remember(url, id, license);
                     allowed = true;
                 } catch (ExtractionException unavailable) {
                     // Only offer the original page.

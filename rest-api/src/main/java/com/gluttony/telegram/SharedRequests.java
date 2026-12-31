@@ -63,7 +63,10 @@ final class SharedRequests {
 
     synchronized Work join(Jobs jobs, URI url, Format format, long chat, boolean direct) {
         long now = System.nanoTime();
-        tasks.values().removeIf(w -> w.waiting.isEmpty() && now - w.lastUse > TimeUnit.MINUTES.toNanos(5));
+        // MP3 jobs are checked against Jobs.status below. Keep their references until
+        // expiry or eviction by the 128-entry limit, without extending file lifetimes.
+        tasks.entrySet().removeIf(e -> e.getKey().format() != Format.MP3 && e.getValue().waiting.isEmpty()
+                && now - e.getValue().lastUse > TimeUnit.MINUTES.toNanos(5));
         // Instagram ignores share parameters, including img_index, and fetches the whole post.
         if ("https".equalsIgnoreCase(url.getScheme()) && url.getRawUserInfo() == null && url.getPort() == -1
                 && url.getHost() != null && url.getHost().matches("(?i)(?:www[.]|m[.])?instagram[.]com")

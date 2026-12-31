@@ -160,6 +160,10 @@ tasks.named<Test>("test") {
 }
 
 val distribution = tasks.register<Tar>("distribution") {
+    from("yt-dlp-plugins") {
+        include("**/*.py")
+        into("bin/plugins")
+    }
     group = "distribution"
     compression = Compression.GZIP
     archiveFileName.set("gluttony-$targetPlatform.tar.gz")
@@ -185,6 +189,7 @@ val distribution = tasks.register<Tar>("distribution") {
 }
 tasks.named("assemble") { dependsOn(distribution) }
 tasks.named<BootRun>("bootRun") {
+    systemProperty("gluttony.searchPlugins", file("yt-dlp-plugins").absolutePath)
     if (providers.gradleProperty("localProxy").orNull == "true") {
         for (scheme in listOf("https", "http")) {
             systemProperty("$scheme.proxyHost", "127.0.0.1")

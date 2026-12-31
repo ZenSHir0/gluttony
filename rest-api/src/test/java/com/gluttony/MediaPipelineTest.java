@@ -29,6 +29,25 @@ class MediaPipelineTest {
     }
 
     @Test
+    void searchHitRechecksIdentityAndLicenseInOnePass() throws Exception {
+        var url = URI.create("https://soundcloud.com/test/tone");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var sc = new SoundCloudExtractor((dir, args, phase) -> {
+            calls.incrementAndGet();
+            assertEquals("extractor_key=Soundcloud & id=123 & license=cc-zero", args.get(args.indexOf("--match-filter")+1));
+            assertEquals(url.toString(), args.getLast());
+            assertTrue(args.contains("--write-thumbnail") && args.contains("matched.txt"));
+            // Simulate yt-dlp filtering a changed license, with exit code zero.
+        }, ffmpeg);
+        assertThrows(ExtractionException.class, () -> sc.remember(url, "123", "NA"));
+        assertThrows(ExtractionException.class, () -> sc.remember(url, "123 & x", "cc-zero"));
+        sc.remember(url, "123", "cc-zero");
+        assertEquals(ExtractionException.Reason.TRACK_NOT_ALLOWED,
+                assertThrows(ExtractionException.class, () -> sc.extract(url, temp, Format.MP3)).reason());
+        assertEquals(1, calls.get());
+    }
+
+    @Test
     void preservesEmbeddedCoverWithoutSeparateThumbnail() throws Exception {
         run("-f", "lavfi", "-i", "sine=frequency=550:duration=0.1",
                 "-f", "lavfi", "-i", "color=red:s=64x64:d=0.1",
@@ -114,8 +133,16 @@ class MediaPipelineTest {
                     () -> restricted.extract(URI.create("https://www.youtube.com/watch?v=abcd_123-45"), denied, Format.MP4)).reason());
             assertFalse(Files.exists(denied.resolve("video.mp4")));
             var audio = new SoundCloudExtractor(local("Soundcloud", "123", port), ffmpeg);
+            URI permalink = URI.create("https://soundcloud.com/test/tone");
+            audio.remember(permalink, "123", "cc0");
+            Path hit = Files.createDirectory(temp.resolve("search"));
+            assertTrue(Files.size(audio.extract(permalink, hit, Format.MP3)) > 0);
+            assertEquals("123", Files.readString(hit.resolve("matched.txt")).strip());
+            assertEquals("Local artist", Files.readString(hit.resolve("artist.txt")).strip());
+            assertEquals("Local title", Files.readString(hit.resolve("title.txt")).strip());
+            assertTrue(Files.size(hit.resolve("artwork.jpg")) > 0);
             Path dir = Files.createDirectory(temp.resolve("a"));
-            Path source = audio.extract(URI.create("https://soundcloud.com/test/tone"), dir, Format.MP3);
+            Path source = audio.extract(URI.create("https://soundcloud.com/test/other"), dir, Format.MP3);
             Path mp3 = new Mp3Encoder(ffmpeg).encode(source, dir);
             assertTrue(Files.size(dir.resolve("cover.jpg")) < 200000);
             run("-i", mp3.toString(), "-map", "0:v:0", "-frames:v", "1", "embedded.png");

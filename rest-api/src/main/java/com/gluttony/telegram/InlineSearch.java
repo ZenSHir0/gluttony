@@ -21,9 +21,8 @@ final class InlineSearch {
         final long created = System.nanoTime();
         volatile java.nio.file.Path output;
         volatile Future<List<SoundCloudSearch.Track>> task;
-        List<SoundCloudSearch.Track> partial = List.of();
     }
-    private final LinkedHashMap<String, Lookup> searches = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Lookup> searches = new LinkedHashMap<>(256, 0.75f, true);
     private final Map<Long,String> typing = new HashMap<>();
     private final Map<Key, UUID> preparing = new HashMap<>();
     private final SoundCloudSearch search;
@@ -54,9 +53,11 @@ final class InlineSearch {
     void query(long user, JsonNode update) {
         String id = update.path("id").asString("");
         if (id.isBlank() || (latest.size() >= 64 && !latest.containsKey(user))) return;
-        String term = update.path("query").asString("").replaceAll("(?U)[\\s\\p{Cc}]+", " ").strip();
-        latest.put(user, id);
+        String term = update.path("query").asString("").replaceAll("(?U)[\\s\\p{Cc}]+", " ").strip().toLowerCase(Locale.ROOT);
+        boolean known;
         synchronized (searches) {
+            latest.put(user, id);
+            known = searches.containsKey(term);
             String previous = typing.put(user, term);
             if (previous != null && !previous.equals(term) && !typing.containsValue(previous)) {
                 Lookup old = searches.get(previous);
@@ -66,7 +67,7 @@ final class InlineSearch {
         threads.execute(() -> {
             try {
                 String offset = update.path("offset").asString("");
-                if (offset.isEmpty()) Thread.sleep(350);
+                if (!known && offset.isEmpty() && term.length() >= 2) Thread.sleep(180);
                 if (!id.equals(latest.get(user))) return;
                 int length = term.codePointCount(0, term.length());
                 if (length < 2 || length > 150 || !offset.matches("(?:[1-9]|1[0-9])?")) {
@@ -86,16 +87,18 @@ final class InlineSearch {
         });
     }
 
-    private Lookup lookup(String term) {
+    private Lookup lookup(long user, String id, String term) {
         synchronized (searches) {
+            if (!id.equals(latest.get(user))) return null;
             long now = System.nanoTime();
             searches.values().removeIf(item -> item.task.isDone() &&
-                    (item.task.state() != Future.State.SUCCESS || now - item.created > TimeUnit.MINUTES.toNanos(2)));
+                    (item.task.state() != Future.State.SUCCESS || item.task.resultNow().isEmpty()
+                            || now - item.created > TimeUnit.MINUTES.toNanos(15)));
             Lookup existing = searches.get(term);
             if (existing != null) return existing;
             if (searches.values().stream().filter(item -> !item.task.isDone()).count() >= 3)
                 throw new RejectedExecutionException();
-            if (searches.size() >= 64) {
+            if (searches.size() >= 256) {
                 var iterator = searches.values().iterator();
                 while (iterator.hasNext()) {
                     if (iterator.next().task.isDone()) {
@@ -105,7 +108,7 @@ final class InlineSearch {
                 }
             }
             Lookup item = new Lookup();
-            item.task = jobs.lookup(() -> {
+            item.task = jobs.search(() -> {
                 long start = System.nanoTime();
                 var tracks = search.find(term, true, path -> item.output = path);
                 LOG.log(System.Logger.Level.INFO, "inlineSearch queueMs=" + (start - item.created) / 1_000_000
@@ -123,11 +126,12 @@ final class InlineSearch {
         List<SoundCloudSearch.Track> tracks = List.of();
         String outcome = "busy";
         try {
-            Lookup item = lookup(term);
+            Lookup item = lookup(user, id, term);
+            if (item == null) return;
             boolean cached = item.task.isDone();
             while (id.equals(latest.get(user))) {
                 try {
-                    tracks = item.task.get(300, TimeUnit.MILLISECONDS);
+                    tracks = item.task.get(150, TimeUnit.MILLISECONDS);
                     outcome = cached ? "cached" : "complete";
                     break;
                 } catch (TimeoutException pending) {
@@ -141,9 +145,6 @@ final class InlineSearch {
                     if (fresh >= 5 || tracks.size() >= SoundCloudSearch.RESULT_LIMIT
                             || (fresh > 0 && elapsed >= TimeUnit.SECONDS.toNanos(3))
                             || elapsed >= TimeUnit.SECONDS.toNanos(6)) {
-                        synchronized (searches) {
-                            if (tracks.size() > item.partial.size()) item.partial = tracks;
-                        }
                         outcome = fresh <= 0 ? "pending" : "partial";
                         break;
                     }
@@ -163,7 +164,7 @@ final class InlineSearch {
                 ? Integer.toString(tracks.size()) : "";
         LOG.log(System.Logger.Level.INFO, "inlineSearch outcome=" + outcome + " results=" + rows.size()
                 + " elapsedMs=" + (System.nanoTime() - start) / 1_000_000);
-        if (offset > 0 || !next.isEmpty()) api.inlinePage(id, rows, next);
+        if (offset > 0 || outcome.equals("partial")) api.inlinePage(id, rows, next, false);
         else if (rows.isEmpty() && !outcome.equals("complete") && !outcome.equals("cached"))
             api.inlineNotice(id, outcome.equals("pending") ? "sc.inline.pending" : "sc.inline.retry");
         else api.inlineResults(id, rows);
@@ -191,39 +192,12 @@ final class InlineSearch {
         UUID existing = preparing.get(key);
         if (existing != null) return existing;
         if (shared.check(user) != MessageBudget.Decision.ACCEPT) throw new RejectedExecutionException();
-        // Don't make a selected MP3 wait behind the rest of its own 50-result search.
-        synchronized (searches) {
-            for (Lookup lookup : searches.values()) {
-                if (!lookup.task.isDone() && lookup.partial.stream().anyMatch(t -> t.url().equals(track))
-                        && lookup.task.cancel(true)) {
-                    lookup.task = CompletableFuture.completedFuture(lookup.partial);
-                    lookup.output = null;
-                }
-            }
-        }
         var work = shared.join(jobs, track, Format.MP3, user);
         preparing.put(key, work.job);
-        try {
-            threads.execute(() -> {
-                try {
-                    while (true) {
-                        switch (jobs.status(work.job).state()) {
-                            case QUEUED, RUNNING -> Thread.sleep(250);
-                            case READY, FAILED -> { return; }
-                        }
-                    }
-                } catch (InterruptedException stopped) {
-                    Thread.currentThread().interrupt();
-                } finally {
-                    shared.leave(work, user);
-                    synchronized (this) { preparing.remove(key, work.job); }
-                }
-            });
-        } catch (RejectedExecutionException stopped) {
-            preparing.remove(key);
+        jobs.completion(work.job).whenComplete((status, error) -> {
             shared.leave(work, user);
-            throw stopped;
-        }
+            synchronized (this) { preparing.remove(key, work.job); }
+        });
         return work.job;
     }
 }

@@ -458,12 +458,64 @@ class TelegramBotTest {
             bot.handle(message(42, "private", "https://soundcloud.com/one/test"));
             next("sendMessage");
             next("sendAudio");
-            bot.dispatch(json.readTree("""
-                    {"inline_query":{"id":"again","from":{"id":42},"query":"piano"}}
-                    """));
-            String cached = next("answerInlineQuery");
+            // The mock server records sendAudio before the client receives its file_id.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            String cached;
+            do {
+                bot.dispatch(json.readTree("""
+                        {"inline_query":{"id":"%d","from":{"id":42},"query":"  PIANO "}}
+                        """.formatted(System.nanoTime())));
+                cached = next("answerInlineQuery");
+            } while (!cached.contains("audio_file_id") && System.nanoTime() < deadline);
+            assertTrue(cached.contains("\"cache_time\":12") && cached.contains("\"is_personal\":true"));
             assertTrue(cached.contains("audio_file_id") && cached.contains("cached-audio"));
             assertEquals(1, calls.get());
+        }
+    }
+
+    @Test
+    void inlineTypingInterruptsObsoleteSearch() throws Exception {
+        var started = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        com.gluttony.media.YtDlpRunner runner = (dir, args, reason) -> {
+            if (args.getLast().equals("scsearch50:pi")) {
+                started.countDown();
+                try { Thread.sleep(8000); }
+                catch (InterruptedException obsolete) { stopped.countDown(); throw obsolete; }
+            }
+            Files.writeString(dir.resolve("track.txt"), """
+                    {"id":"1","webpage_url":"https://soundcloud.com/demo/song","title":"Piano","license":"cc-zero"}
+                    """);
+        };
+        try (var bot = new TelegramBot(jobs, 0, api(), new PublicDownloads(jobs, "https://ruccola.site"), true, runner)) {
+            String input = """
+                    {"inline_query":{"id":"%1$s","from":{"id":42},"query":"%1$s"}}
+                    """;
+            bot.dispatch(json.readTree(input.formatted("pi")));
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            bot.dispatch(json.readTree(input.formatted("piano")));
+            assertTrue(stopped.await(2, TimeUnit.SECONDS));
+            assertTrue(next("answerInlineQuery").contains("\"inline_query_id\":\"piano\""));
+        }
+    }
+
+    @Test
+    void inlineQueueIsIndependentBoundedAndReclaimsCancelledSlots() throws Exception {
+        var latch = new CountDownLatch(1);
+        try {
+            var running = new CountDownLatch(1);
+            jobs.search(() -> { running.countDown(); latch.await(); return null; });
+            assertTrue(running.await(2, TimeUnit.SECONDS));
+            var obsolete = jobs.search(() -> 1);
+            jobs.search(() -> 2);
+            assertThrows(RejectedExecutionException.class, () -> jobs.search(() -> 3));
+            assertEquals(42, jobs.lookup(() -> 42).get(2, TimeUnit.SECONDS));
+            obsolete.cancel(true);
+            var last = jobs.search(() -> 4);
+            latch.countDown();
+            assertEquals(4, last.get(2, TimeUnit.SECONDS));
+        } finally {
+            latch.countDown();
         }
     }
 
@@ -505,6 +557,7 @@ class TelegramBotTest {
             assertTrue(sent.startsWith("/botTEST/answerInlineQuery "));
             var first = json.readTree(sent.substring(sent.indexOf('{')));
             assertEquals(5, first.path("results").size());
+            assertEquals(0, first.path("cache_time").asInt());
             assertEquals("5", first.path("next_offset").asString());
             finish.countDown();
             bot.dispatch(json.readTree("""

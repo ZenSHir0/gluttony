@@ -91,23 +91,14 @@ public class PublicDownloads {
         try {
             ticket.task.run();
             id = ticket.task.get();
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(40);
-            while (true) {
-                var status = jobs.status(id);
-                if (status.format() != com.gluttony.core.Format.MP3 || status.state() == Jobs.State.FAILED)
-                    throw new NoSuchElementException();
-                if (status.state() == Jobs.State.READY) break;
-                if (System.nanoTime() >= deadline) {
-                    response.setStatus(503);
-                    return;
-                }
-                Thread.sleep(150);
-            }
+            var status = jobs.completion(id).get(40, java.util.concurrent.TimeUnit.SECONDS);
+            if (status.format() != com.gluttony.core.Format.MP3 || status.state() != Jobs.State.READY)
+                throw new NoSuchElementException();
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             response.setStatus(503);
             return;
-        } catch (java.util.concurrent.ExecutionException busy) {
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException busy) {
             response.setStatus(503);
             return;
         } finally {

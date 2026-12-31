@@ -17,6 +17,14 @@ public interface YtDlpRunner {
         return (directory, args, failure) -> {
             var builder = new ProcessBuilder(executable, "--ignore-config", "--no-playlist",
                     "--playlist-end", "2", "--no-warnings", "--socket-timeout", "15", "--retries", "2");
+            if (failure == Reason.LOOKUP_FAILED && args.contains("--flat-playlist")
+                    && args.getLast().startsWith("scsearch")) {
+                var plugins = Path.of(System.getProperty("gluttony.searchPlugins",
+                        Path.of(executable).toAbsolutePath().resolveSibling("plugins").toString()));
+                builder.command().add("--no-plugin-dirs");
+                if (Files.isRegularFile(plugins.resolve("metadata/yt_dlp_plugins/extractor/metadata.py")))
+                    builder.command().addAll(List.of("--plugin-dirs", plugins.toAbsolutePath().toString()));
+            }
             String proxyHost = System.getProperty("https.proxyHost", "");
             if (!proxyHost.isBlank()) {
                 String proxyPort = System.getProperty("https.proxyPort", "443");

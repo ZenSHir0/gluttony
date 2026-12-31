@@ -64,7 +64,7 @@ public abstract class MediaExtractor implements Extractor {
                 + "bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][acodec!=none]/bestvideo[ext=mp4]+bestaudio[ext=m4a]";
     }
 
-    private Path download(Path workDir, Format format, String url, String filter, long started, boolean singlePass)
+    protected final Path download(Path workDir, Format format, String url, String filter, long started, boolean singlePass)
             throws IOException, InterruptedException {
         boolean video = format == Format.MP4;
         Path source = workDir.resolve(video ? "video.mp4" : "source.audio");

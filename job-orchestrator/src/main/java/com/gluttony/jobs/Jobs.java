@@ -41,6 +41,9 @@ public final class Jobs implements AutoCloseable {
 
     private final ConcurrentMap<UUID, Entry> entries = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor workers;
+    private final ThreadPoolExecutor searches = new ThreadPoolExecutor(1, 1, 0,
+            TimeUnit.SECONDS, new ArrayBlockingQueue<>(2));
+    private final ConcurrentMap<UUID, CompletableFuture<Status>> running = new ConcurrentHashMap<>();
     private final ExtractorRegistry registry;
     private final Mp3Encoder encoder;
     private final TempStorage storage;
@@ -79,7 +82,16 @@ public final class Jobs implements AutoCloseable {
     }
 
     public <T> Future<T> lookup(Callable<T> action) {
-        return workers.submit(() -> {
+        return checked(workers, action);
+    }
+
+    public <T> Future<T> search(Callable<T> action) {
+        searches.purge();
+        return checked(searches, action);
+    }
+
+    private <T> Future<T> checked(ThreadPoolExecutor pool, Callable<T> action) {
+        return pool.submit(() -> {
             resources.check(Format.MP3);
             return action.call();
         });
@@ -98,11 +110,13 @@ public final class Jobs implements AutoCloseable {
         }
         UUID id = UUID.randomUUID();
         Status status = new Status(id, State.QUEUED, format);
+        running.put(id, new CompletableFuture<>());
         entries.put(id, new Entry(status, null, Instant.MAX));
         try {
             long submitted = System.nanoTime();
             workers.execute(() -> run(id, extractor, url, format, submitted));
         } catch (RejectedExecutionException e) {
+            running.remove(id);
             entries.remove(id);
             throw e;
         }
@@ -167,7 +181,17 @@ public final class Jobs implements AutoCloseable {
             }
             System.getLogger(Jobs.class.getName()).log(System.Logger.Level.WARNING, summary, e);
             entries.put(id, new Entry(new Status(id, State.FAILED, format, error), null, clock.instant().plus(ttl)));
+        } finally {
+            var signal = running.remove(id);
+            var entry = entries.get(id);
+            if (entry == null) signal.completeExceptionally(new NoSuchElementException());
+            else signal.complete(entry.status);
         }
+    }
+
+    public CompletableFuture<Status> completion(UUID id) {
+        var signal = running.get(id);
+        return signal == null ? CompletableFuture.completedFuture(status(id)) : signal.copy();
     }
 
     private Entry find(UUID id) {
@@ -263,7 +287,11 @@ public final class Jobs implements AutoCloseable {
     }
 
     public void close() {
+        searches.shutdownNow().forEach(task -> ((Future<?>) task).cancel(false));
         workers.shutdownNow();
         workers.close();
+        searches.close();
+        running.values().forEach(signal -> signal.cancel(false));
+        running.clear();
     }
 }

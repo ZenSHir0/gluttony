@@ -21,7 +21,8 @@ if [[ "${1:-}" == "--render" ]]; then render "$2"; exit; fi
 [[ $EUID -eq 0 ]] || { echo "Run using sudo bash deploy/install.sh install"; exit 1; }
 [[ "${1:-}" == install && "$(uname -m)" == x86_64 ]] || exit 1
 cd "$(dirname "$0")/.."
-[[ -f gluttony.jar && -x bin/ffmpeg && -x bin/yt-dlp ]]
+plugin=bin/plugins/metadata/yt_dlp_plugins/extractor/metadata.py
+[[ -f gluttony.jar && -x bin/ffmpeg && -x bin/yt-dlp && -s "$plugin" ]]
 [[ "$(readlink -f /etc/nginx/sites-enabled/ruccola)" == "$site" ]]
 nginx -t
 if [[ -f "$snippet" ]] && ! grep -Fqx "    include $snippet;" "$site"; then
@@ -56,6 +57,7 @@ if systemctl is-active --quiet gluttony; then systemctl stop gluttony; fi
 install -m 644 gluttony.jar API.md /opt/gluttony/
 install -m 644 bot-messages.properties /opt/gluttony/bot-messages.properties.example
 install -m 755 bin/yt-dlp bin/ffmpeg /opt/gluttony/bin/
+install -D -m 644 "$plugin" "/opt/gluttony/$plugin"
 install -m 644 deploy/{README.md,telegram.conf,gluttony.service,downloads.conf,quota.sh,var-lib-gluttonyquota-data.mount} /opt/gluttony/deploy/
 install -d -m 755 /opt/gluttony/deploy/admin
 install -m 644 deploy/admin/{enable.sh,gateway.py,gateway.conf,gluttony-gateway.service,gluttony-action@.service,gluttony-action@.path} /opt/gluttony/deploy/admin/
